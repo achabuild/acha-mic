@@ -17,6 +17,7 @@ import CoreGraphics
         precondition(state("好🎤确认发送？继续").removingCommand(since: old) == nil)
         precondition(state("好🎤确认发送").removingCommand(since: state("好🎤确认")) == nil)
         precondition(state("好🎤，确认发送。").removingCommand(since: state("好🎤，")) == "好🎤，")
+        precondition(state("好🎤，确认 发送。").removingCommand(since: blank) == "好🎤")
         precondition(state("打开 Skydive").removingSkydiveCommand(since: blank) == "")
         precondition(state("打开skydive。").removingSkydiveCommand(since: blank) == "")
         precondition(state("唤醒 Sky Dive！").removingSkydiveCommand(since: blank) == "")

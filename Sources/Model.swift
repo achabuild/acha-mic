@@ -769,7 +769,7 @@ import SwiftUI
                     try CursorDelivery.triggerExternalVoice(preset: preset, custom: customShortcut)
                 }
                 chime("Pop")
-                try await Task.sleep(for: .milliseconds(isWeType ? 260 : 480))
+                try await Task.sleep(for: .milliseconds(isWeType ? 140 : 320))
                 guard let field, field.focused else { throw Failure("无法确认输入框，未发送") }
                 let allowSkydive = skydiveActive
                 switch try await field.finish(send: shouldSend, allowSkydiveCommand: allowSkydive) {
@@ -788,6 +788,7 @@ import SwiftUI
             } catch is CancellationError {
                 return
             } catch {
+                chime("Basso")
                 hint = error.localizedDescription
             }
         }

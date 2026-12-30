@@ -24,7 +24,7 @@ struct InputState: Equatable {
 
     func removingCommand(since old: Self) -> String? {
         guard old.atEnd, atEnd, let added = insertion(since: old),
-              let match = added.range(of: #"[，、,\s]*确认发送[，。？！、,.!?\s]*$"#, options: .regularExpression)
+              let match = added.range(of: #"[，、,\s]*确认\s*发送[，。？！、,.!?\s]*$"#, options: .regularExpression)
         else { return nil }
         let body = old.text + added[..<match.lowerBound]
         return body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : String(body)
@@ -108,26 +108,81 @@ extension CursorDelivery {
             try postKey(CGKeyCode(kVK_Return), pid: window.pid)
         }
 
+        @MainActor func pressReturnReliably(matching expected: InputState) async throws {
+            try pressReturn(matching: expected)
+            for _ in 0..<9 {
+                try await Task.sleep(for: .milliseconds(20))
+                if current != expected { return }
+            }
+            // Some Electron / Chromium / IME editors swallow postToPid(Return) right after deletions.
+            // Retry once via HID event tap only if the exact same window & text are still untouched.
+            guard window.active, current == expected else { return }
+            try postKey(CGKeyCode(kVK_Return), flags: [], tap: .cghidEventTap)
+        }
+
+        @MainActor func waitForStableInsertion() async -> InputState? {
+            guard let initial else { return nil }
+            var last: InputState?
+            var stableTicks = 0
+            for _ in 0..<24 {
+                guard focused, let now = current else { return nil }
+                if now.insertion(since: initial) != nil {
+                    if now == last {
+                        stableTicks += 1
+                        if stableTicks >= 3 { return now }
+                    } else {
+                        last = now
+                        stableTicks = 0
+                    }
+                }
+                try? await Task.sleep(for: .milliseconds(35))
+            }
+            return last
+        }
+
         @MainActor private func deleteTail(from after: InputState, to body: String, errorMessage: String) async throws -> InputState {
             // Validate each deletion. Never overwrite a whole editor if it ignores a key.
-            var expected = after
-            while expected.text != body {
-                guard current == expected, expected.text.count > body.count else {
+            var cur = after
+            let maxSteps = max(1, after.text.count - body.count + 4)
+            var steps = 0
+            while cur.text != body {
+                guard steps < maxSteps,
+                      let now = current,
+                      now == cur,
+                      now.atEnd,
+                      now.text.count > body.count,
+                      now.text.hasPrefix(body),
+                      after.text.hasPrefix(now.text)
+                else {
                     throw Failure(errorMessage)
                 }
+                steps += 1
                 try postKey(CGKeyCode(kVK_Delete), pid: window.pid)
-                let remaining = String(expected.text.dropLast())
-                expected = InputState(text: remaining, selection: NSRange(location: remaining.utf16.count, length: 0))
-                for _ in 0..<8 {
+                var next: InputState?
+                for _ in 0..<18 {
                     try await Task.sleep(for: .milliseconds(20))
-                    if current == expected { break }
+                    if let updated = current,
+                       updated.atEnd,
+                       updated.text.count < cur.text.count,
+                       updated.text.hasPrefix(body),
+                       after.text.hasPrefix(updated.text) {
+                        next = updated
+                        break
+                    }
                 }
+                guard let next else { throw Failure(errorMessage) }
+                cur = next
             }
-            return expected
+            // Allow Chromium / Electron / IME state to settle before Return or global shortcut.
+            try await Task.sleep(for: .milliseconds(65))
+            guard let settled = current, settled == cur else {
+                throw Failure("输入框已变化，未发送")
+            }
+            return settled
         }
 
         @MainActor func finish(send: Bool, allowSkydiveCommand: Bool = false) async throws -> FinishResult {
-            guard let initial, let after = current, after.insertion(since: initial) != nil else {
+            guard let initial, let after = await waitForStableInsertion(), after.insertion(since: initial) != nil else {
                 throw Failure("未确认新增文字，请检查输入框")
             }
             if allowSkydiveCommand, let body = after.removingSkydiveCommand(since: initial) {
@@ -135,12 +190,12 @@ extension CursorDelivery {
                 return .triggeredSkydive
             }
             if send {
-                try pressReturn(matching: after)
+                try await pressReturnReliably(matching: after)
                 return .sentReturn
             }
             guard let body = after.removingCommand(since: initial) else { return .kept }
             let expected = try await deleteTail(from: after, to: body, errorMessage: "口令未移除，请检查输入框")
-            try pressReturn(matching: expected)
+            try await pressReturnReliably(matching: expected)
             return .sentReturn
         }
     }

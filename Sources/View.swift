@@ -120,6 +120,45 @@ struct QuietSegmented<T: Hashable>: View {
     }
 }
 
+struct ShortcutKeycap: View {
+    let label: String
+    let recording: Bool
+    let disabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: recording ? "keyboard" : "pencil")
+                    .font(.system(size: 9, weight: .semibold))
+                Text(recording ? "按下新快捷键…" : label)
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+            }
+        }
+        .buttonStyle(KeycapButtonStyle(recording: recording))
+        .disabled(disabled)
+        .opacity(disabled ? 0.5 : 1)
+    }
+}
+
+struct KeycapButtonStyle: ButtonStyle {
+    let recording: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(recording ? amber : ink.opacity(0.88))
+            .padding(.horizontal, 7)
+            .frame(height: 20)
+            .background(
+                recording ? amber.opacity(0.14) : Color.white.opacity(configuration.isPressed ? 0.18 : 0.10),
+                in: RoundedRectangle(cornerRadius: 5)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(recording ? amber.opacity(0.65) : Color.white.opacity(configuration.isPressed ? 0.30 : 0.18), lineWidth: 1)
+            )
+    }
+}
+
 struct PrimaryCTA: ButtonStyle {
     var active = false
     func makeBody(configuration: Configuration) -> some View {
@@ -290,13 +329,14 @@ struct Home: View {
                                         .disabled(m.running)
                                         .help("一键设为 ChatGPT Skydive 默认配置（全局唤起 ⌃空格）")
 
-                                        Button(m.recordingShortcut ? "请按下组合键…" : "快捷键 \(m.customShortcut.label)") {
+                                        ShortcutKeycap(
+                                            label: m.customShortcut.label,
+                                            recording: m.recordingShortcut,
+                                            disabled: m.running
+                                        ) {
                                             if m.recordingShortcut { m.stopRecordingShortcut() } else { m.startRecordingShortcut() }
                                         }
-                                        .buttonStyle(.plain)
-                                        .font(.system(size: 11.5, design: .rounded))
-                                        .foregroundStyle(amber)
-                                        .disabled(m.running)
+                                        .help("点击修改自定义语音快捷键")
                                     }
                                 } else {
                                     Text(m.externalShortcutDisplay)
@@ -315,41 +355,35 @@ struct Home: View {
                                 .font(.system(size: 11.5, weight: .medium)).foregroundStyle(quietInk)
                             Spacer()
                             if m.engine == .external && !m.isGlobalTrigger {
-                                HStack(spacing: 6) {
-                                    Button {
-                                        m.skydiveLink.toggle()
-                                    } label: {
-                                        HStack(spacing: 4) {
-                                            Circle()
-                                                .fill(m.skydiveLink ? mint : quietInk)
-                                                .frame(width: 5, height: 5)
-                                            Text("联动 Skydive")
-                                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
-                                                .foregroundStyle(m.skydiveLink ? mint : secondaryInk)
-                                        }
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(m.skydiveLink ? mint.opacity(0.14) : pillTrack, in: Capsule())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(m.stage == .writing || m.delivering || m.finishing || m.pending)
-                                    .help("无需切换模式：无输入框时双击侧键直接唤起 Skydive；在输入框内说「打开 Skydive」也可直接唤醒。")
-
+                                HStack(spacing: 8) {
                                     if m.skydiveLink {
-                                        Button(m.recordingSkydiveShortcut ? "请按键…" : m.skydiveShortcut.label) {
+                                        ShortcutKeycap(
+                                            label: m.skydiveShortcut.label,
+                                            recording: m.recordingSkydiveShortcut,
+                                            disabled: m.running
+                                        ) {
                                             if m.recordingSkydiveShortcut { m.stopRecordingSkydiveShortcut() }
                                             else { m.startRecordingSkydiveShortcut() }
                                         }
-                                        .buttonStyle(.plain)
-                                        .font(.system(size: 11, design: .rounded))
-                                        .foregroundStyle(amber)
-                                        .disabled(m.running)
                                         .help("点击修改 Skydive 唤起快捷键（右键可恢复默认 ⌃空格）")
                                         .contextMenu {
                                             Button("恢复默认 ⌃空格") { m.skydiveShortcut = .skydiveDefault }
                                                 .disabled(m.running)
                                         }
                                     }
+
+                                    HStack(spacing: 5) {
+                                        Text("联动 Skydive")
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(m.skydiveLink ? ink.opacity(0.88) : secondaryInk)
+                                        Toggle("", isOn: $m.skydiveLink)
+                                            .toggleStyle(.switch)
+                                            .controlSize(.mini)
+                                            .labelsHidden()
+                                            .tint(mint)
+                                    }
+                                    .disabled(m.stage == .writing || m.delivering || m.finishing || m.pending)
+                                    .help("无需切换模式：无输入框时双击侧键直接唤起 Skydive；在输入框内说「打开 Skydive」也可直接唤醒。")
                                 }
                             }
                         }
