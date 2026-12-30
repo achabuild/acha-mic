@@ -4,7 +4,7 @@
 
 [简体中文](README.zh-CN.md) · [English](README.md)
 
-[下载 Mac 版 v0.3.0](https://github.com/achabuild/acha-mic/releases/download/v0.3.0/Acha-Mic-0.3.0-arm64.dmg) · [版本说明与校验值](https://github.com/achabuild/acha-mic/releases/tag/v0.3.0) · [源码安装](#源码安装)
+[下载 Mac 版 v0.3.1](https://github.com/achabuild/acha-mic/releases/download/v0.3.1/Acha-Mic-0.3.1-arm64.dmg) · [版本说明与校验值](https://github.com/achabuild/acha-mic/releases/tag/v0.3.1) · [源码安装](#源码安装)
 
 https://github.com/user-attachments/assets/e637563e-c2d7-4754-88a3-3e7668b204e4
 
