@@ -118,6 +118,7 @@ import SwiftUI
     }()
     @Published var allowed = AXIsProcessTrusted()
     @Published var weTypeInstalled = CursorDelivery.isWeTypeInstalled()
+    @Published var ctrlSpaceConflict = CursorDelivery.isControlSpaceTakenBySystem()
 
     let offlineAvailable = Recognition.isSupported
     let keys = KeyControls()
@@ -164,8 +165,12 @@ import SwiftUI
         if receiver == nil { return "未检测到 USB 接收器" }
         if !matched { return engine == .offline ? "可用 ⌃⌥空格 开始听写" : "请先学习麦克风按键" }
         if isGlobalTrigger {
+            if isSkydivePreset && ctrlSpaceConflict { return "系统输入法切换占用了 ⌃空格，请改键或关闭冲突" }
             if live { return "双击侧键直接唤起 \(customShortcut.label)" }
             return isSkydivePreset ? "Skydive 预设 · 任意界面直接唤起" : "任意界面直接触发 \(customShortcut.label)"
+        }
+        if skydiveActive && skydiveShortcut == .skydiveDefault && ctrlSpaceConflict {
+            return "系统输入法切换占用了 ⌃空格，请点 ✎ 改键或关闭冲突"
         }
         if engine == .external && (preset != .weType || !checkedShortcut) && !live {
             return "先试 \(externalShortcutDisplay) 能否唤起听写"
@@ -257,6 +262,7 @@ import SwiftUI
 
     func refresh() {
         allowed = AXIsProcessTrusted()
+        ctrlSpaceConflict = CursorDelivery.isControlSpaceTakenBySystem()
         if !allowed && running && (engine == .external || output != .local) { stop() }
         weTypeInstalled = CursorDelivery.isWeTypeInstalled()
         let devices = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
@@ -680,16 +686,36 @@ import SwiftUI
         return true
     }
 
+    private func fireSkydiveOrLaunch(shortcut: CustomShortcut, message: String) throws {
+        if shortcut == .skydiveDefault && CursorDelivery.isControlSpaceTakenBySystem() {
+            CursorDelivery.diagLog("skydive: blocked by macOS Ctrl+Space input source shortcut")
+            throw Failure("系统占用了 ⌃空格，请先改键或关闭输入法切换快捷键")
+        }
+        if !CursorDelivery.isChatGPTRunning() {
+            if let url = CursorDelivery.chatGPTAppURL() {
+                CursorDelivery.diagLog("skydive: ChatGPT not running, launching app")
+                NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                chime("Tink")
+                hint = "正在启动 ChatGPT，就绪后再试"
+                pulseGlobal()
+                return
+            }
+            throw Failure("请先打开 ChatGPT 桌面端")
+        }
+        CursorDelivery.diagLog("skydive: firing global shortcut \(shortcut.label)")
+        try CursorDelivery.triggerGlobalShortcut(shortcut)
+        chime("Tink")
+        hint = message
+        pulseGlobal()
+    }
+
     private func triggerSkydive(fromHardware: Bool, message: String) {
         let shortcut = skydiveShortcut
         globalDispatchTask?.cancel()
         let fire = { [weak self] in
             guard let self, self.live else { return }
             do {
-                try CursorDelivery.triggerGlobalShortcut(shortcut)
-                self.chime("Tink")
-                self.hint = message
-                self.pulseGlobal()
+                try self.fireSkydiveOrLaunch(shortcut: shortcut, message: message)
             } catch {
                 self.chime("Basso")
                 self.hint = error.localizedDescription
@@ -778,10 +804,7 @@ import SwiftUI
                     hint = "已发送回车"
                 case .triggeredSkydive:
                     try await Task.sleep(for: .milliseconds(80))
-                    try CursorDelivery.triggerGlobalShortcut(skydiveShortcut)
-                    chime("Tink")
-                    hint = "已唤起 Skydive（\(skydiveShortcut.label)）"
-                    pulseGlobal()
+                    try fireSkydiveOrLaunch(shortcut: skydiveShortcut, message: "已唤起 Skydive（\(skydiveShortcut.label)）")
                 case .kept:
                     hint = "已填入，请检查文字"
                 }

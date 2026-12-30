@@ -140,19 +140,48 @@ extension CursorDelivery {
             guard expected.hasBody, expected.selection.length == 0, current == expected else {
                 throw Failure("输入框已变化，未发送")
             }
-            try postKey(CGKeyCode(kVK_Return), pid: window.pid)
+            try postKey(CGKeyCode(kVK_Return), flags: [], tap: .cghidEventTap)
         }
 
         @MainActor func pressReturnReliably(matching expected: InputState) async throws {
-            try pressReturn(matching: expected)
-            for _ in 0..<9 {
-                try await Task.sleep(for: .milliseconds(20))
-                if current != expected { return }
+            guard expected.hasBody, expected.selection.length == 0, window.active, current == expected else {
+                diagLog("pressReturnReliably abort: precheck failed active=\(window.active) curLen=\(current?.text.count ?? -1) expLen=\(expected.text.count)")
+                throw Failure("输入框已变化，未发送")
             }
-            // Some Electron / Chromium / IME editors swallow postToPid(Return) right after deletions.
-            // Retry once via HID event tap only if the exact same window & text are still untouched.
-            guard window.active, current == expected else { return }
+            // Attempt 1: HID-level Return (behaves identically to a physical Return keypress in Electron/Chromium/IME).
             try postKey(CGKeyCode(kVK_Return), flags: [], tap: .cghidEventTap)
+            var nilTicks = 0
+            for _ in 0..<11 {
+                try await Task.sleep(for: .milliseconds(20))
+                if !window.active { diagLog("pressReturnReliably ok: window changed after HID"); return }
+                if let now = current {
+                    nilTicks = 0
+                    if now != expected { diagLog("pressReturnReliably ok: HID changed len \(expected.text.count)->\(now.text.count)"); return }
+                } else {
+                    nilTicks += 1
+                    if nilTicks >= 4 { diagLog("pressReturnReliably ok: field unmounted after HID"); return }
+                }
+            }
+            // Attempt 2: Direct pid-targeted Return only if exact same window & text are still untouched.
+            guard window.active, current == expected else { return }
+            diagLog("pressReturnReliably retry: HID untouched, trying postToPid")
+            try postKey(CGKeyCode(kVK_Return), pid: window.pid)
+            nilTicks = 0
+            for _ in 0..<10 {
+                try await Task.sleep(for: .milliseconds(20))
+                if !window.active { diagLog("pressReturnReliably ok: window changed after pid"); return }
+                if let now = current {
+                    nilTicks = 0
+                    if now != expected { diagLog("pressReturnReliably ok: pid changed len \(expected.text.count)->\(now.text.count)"); return }
+                } else {
+                    nilTicks += 1
+                    if nilTicks >= 4 { diagLog("pressReturnReliably ok: field unmounted after pid"); return }
+                }
+            }
+            if window.active, current == expected {
+                diagLog("pressReturnReliably fail: both HID and pid untouched len=\(expected.text.count)")
+                throw Failure("口令已移除，但当前应用未响应回车")
+            }
         }
 
         @MainActor func waitForStableInsertion() async -> InputState? {
@@ -218,9 +247,13 @@ extension CursorDelivery {
 
         @MainActor func finish(send: Bool, allowSkydiveCommand: Bool = false) async throws -> FinishResult {
             guard let initial, let after = await waitForStableInsertion(), after.insertion(since: initial) != nil else {
+                diagLog("finish: no stable insertion initialLen=\(initial?.text.count ?? -1) curLen=\(current?.text.count ?? -1)")
                 throw Failure("未确认新增文字，请检查输入框")
             }
+            let bid = NSRunningApplication(processIdentifier: window.pid)?.bundleIdentifier ?? "?"
+            diagLog("finish: app=\(bid) initLen=\(initial.text.count) afterLen=\(after.text.count) atEnd=\(after.atEnd) send=\(send) skyCmd=\(allowSkydiveCommand)")
             if allowSkydiveCommand, let body = after.removingSkydiveCommand(since: initial) {
+                diagLog("finish: matched skydive cmd, deleting to bodyLen=\(body.count)")
                 _ = try await deleteTail(from: after, to: body, errorMessage: "唤醒口令未移除，请检查输入框")
                 return .triggeredSkydive
             }
@@ -228,7 +261,11 @@ extension CursorDelivery {
                 try await pressReturnReliably(matching: after)
                 return .sentReturn
             }
-            guard let body = after.removingCommand(since: initial) else { return .kept }
+            guard let body = after.removingCommand(since: initial) else {
+                diagLog("finish: no command match, keeping text")
+                return .kept
+            }
+            diagLog("finish: matched confirm-send, deleting to bodyLen=\(body.count)")
             let expected = try await deleteTail(from: after, to: body, errorMessage: "口令未移除，请检查输入框")
             try await pressReturnReliably(matching: expected)
             return .sentReturn

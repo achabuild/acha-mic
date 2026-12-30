@@ -145,16 +145,33 @@ enum CursorDelivery {
     }
 
     static func postKey(_ code: CGKeyCode, flags: CGEventFlags = [], tap: CGEventTapLocation = .cgSessionEventTap, pid: pid_t? = nil) throws {
-        let src = CGEventSource(stateID: .combinedSessionState)
+        let src = CGEventSource(stateID: pid == nil ? .hidSystemState : .combinedSessionState)
         guard let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
               let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) else {
             throw Failure("无法发送键盘事件，请检查辅助功能权限")
         }
-        down.flags = flags
-        up.flags = flags
+        let finalFlags = flags.union(.maskNonCoalesced)
+        down.flags = finalFlags
+        up.flags = finalFlags
         if let pid { down.postToPid(pid) } else { down.post(tap: tap) }
-        usleep(20_000)
+        usleep(22_000)
         if let pid { up.postToPid(pid) } else { up.post(tap: tap) }
+    }
+
+    static func diagLog(_ message: String) {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/AchaMic.log")
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            if (try? handle.seekToEnd()) ?? 0 > 200_000 {
+                try? handle.truncate(atOffset: 0)
+            }
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: url, options: .atomic)
+        }
     }
 
     static func axAttr(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -429,8 +446,8 @@ enum CursorDelivery {
               let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) else {
             throw Failure("无法发送全局快捷键，请检查辅助功能权限")
         }
-        down.flags = flags
-        up.flags = flags
+        down.flags = flags.union(.maskNonCoalesced)
+        up.flags = flags.union(.maskNonCoalesced)
         down.post(tap: .cghidEventTap)
         usleep(25_000)
         up.post(tap: .cghidEventTap)
@@ -444,6 +461,33 @@ enum CursorDelivery {
                 usleep(12_000)
             }
         }
+    }
+
+    static func isControlSpaceTakenBySystem() -> Bool {
+        guard let dict = UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") else {
+            return false
+        }
+        for key in ["60", "61"] {
+            guard let item = dict[key] as? [String: Any],
+                  (item["enabled"] as? Bool) == true || (item["enabled"] as? Int) == 1,
+                  let val = item["value"] as? [String: Any],
+                  let params = val["parameters"] as? [Int],
+                  params.count >= 3 else { continue }
+            if params[1] == kVK_Space && params[2] == 262144 { return true }
+        }
+        return false
+    }
+
+    static func isChatGPTRunning() -> Bool {
+        NSWorkspace.shared.runningApplications.contains { app in
+            let bid = app.bundleIdentifier ?? ""
+            return bid == "com.openai.chat" || bid == "com.openai.codex" || app.localizedName == "ChatGPT"
+        }
+    }
+
+    static func chatGPTAppURL() -> URL? {
+        let path = "/Applications/ChatGPT.app"
+        return FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
     }
 
     @MainActor private static func triggerFnSpace() throws {
