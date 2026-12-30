@@ -464,18 +464,33 @@ struct Home: View {
                                         .help(m.feedback)
                                     Spacer()
                                     if m.hasCtrlSpaceConflict {
-                                        Button {
-                                            m.fixCtrlSpaceConflict()
+                                        Menu {
+                                            Button("改用 ⌥⌘S（保留系统 ⌃空格）") {
+                                                m.useAltSkydiveShortcut()
+                                            }
+                                            Divider()
+                                            Button("关闭系统「⌃空格 切输入法」") {
+                                                m.fixCtrlSpaceConflict()
+                                            }
+                                            Button("打开系统键盘设置…") {
+                                                m.openKeyboardSettings()
+                                            }
                                         } label: {
-                                            Text("一键关闭冲突")
-                                                .font(.system(size: 11, weight: .medium))
-                                                .foregroundStyle(Color.black)
-                                                .padding(.horizontal, 8)
-                                                .frame(height: 22)
-                                                .background(amber, in: RoundedRectangle(cornerRadius: 6))
+                                            HStack(spacing: 3) {
+                                                Text("处理冲突")
+                                                Image(systemName: "chevron.down")
+                                                    .font(.system(size: 8.5, weight: .bold))
+                                            }
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(Color.black)
+                                            .padding(.horizontal, 8)
+                                            .frame(height: 22)
+                                            .background(amber, in: RoundedRectangle(cornerRadius: 6))
                                         }
-                                        .buttonStyle(.plain)
-                                        .help("关闭 macOS「选择上一个输入源 (⌃空格)」系统快捷键并立即生效")
+                                        .menuStyle(.borderlessButton)
+                                        .menuIndicator(.hidden)
+                                        .fixedSize()
+                                        .help("选择改用 ⌥⌘S（不改系统习惯），或关闭系统的 ⌃空格 输入法切换键")
                                     } else {
                                         Button("学习按键") { m.learn() }
                                             .buttonStyle(.plain)

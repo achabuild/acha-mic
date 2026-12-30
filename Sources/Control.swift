@@ -35,6 +35,7 @@ struct CustomShortcut: Codable, Equatable {
 
     static let defaultCustom = CustomShortcut(keyCode: UInt16(kVK_Space), modifiers: CGEventFlags.maskAlternate.rawValue)
     static let skydiveDefault = CustomShortcut(keyCode: UInt16(kVK_Space), modifiers: CGEventFlags.maskControl.rawValue)
+    static let skydiveAlt = CustomShortcut(keyCode: UInt16(kVK_ANSI_S), modifiers: CGEventFlags([.maskAlternate, .maskCommand]).rawValue)
 
     var flags: CGEventFlags { CGEventFlags(rawValue: modifiers) }
 

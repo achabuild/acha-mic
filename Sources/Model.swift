@@ -689,14 +689,31 @@ import SwiftUI
         return true
     }
 
+    func useAltSkydiveShortcut() {
+        stopRecordingShortcut()
+        stopRecordingSkydiveShortcut()
+        if isSkydivePreset {
+            customShortcut = .skydiveAlt
+        } else {
+            skydiveShortcut = .skydiveAlt
+        }
+        chime("Pop")
+        hint = "已改为 ⌥⌘S，请在 ChatGPT 设置同步改为 ⌥⌘S"
+        onStatus()
+    }
+
+    func openKeyboardSettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!)
+        hint = "请在键盘快捷键中查看输入法切换键"
+    }
+
     func fixCtrlSpaceConflict() {
         if CursorDelivery.disableSystemControlSpace() {
             ctrlSpaceConflict = false
             chime("Glass")
-            hint = "已解除系统 ⌃空格 占用"
+            hint = "已关闭系统 ⌃空格 切输入法"
         } else {
-            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!)
-            hint = "请在键盘快捷键中关闭 ⌃空格"
+            openKeyboardSettings()
         }
         onStatus()
     }
