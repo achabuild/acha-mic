@@ -465,12 +465,12 @@ struct Home: View {
                                     Spacer()
                                     if m.hasCtrlSpaceConflict {
                                         Menu {
-                                            Button("改用 ⌥⌘S（保留系统 ⌃空格）") {
-                                                m.useAltSkydiveShortcut()
+                                            Button("一键关闭系统「⌃空格 切输入法」（立刻可用）") {
+                                                m.fixCtrlSpaceConflict()
                                             }
                                             Divider()
-                                            Button("关闭系统「⌃空格 切输入法」") {
-                                                m.fixCtrlSpaceConflict()
+                                            Button("保留系统键 · 打开 ChatGPT 改 Skydive 键…") {
+                                                m.openChatGPTForShortcut()
                                             }
                                             Button("打开系统键盘设置…") {
                                                 m.openKeyboardSettings()
@@ -490,7 +490,7 @@ struct Home: View {
                                         .menuStyle(.borderlessButton)
                                         .menuIndicator(.hidden)
                                         .fixedSize()
-                                        .help("选择改用 ⌥⌘S（不改系统习惯），或关闭系统的 ⌃空格 输入法切换键")
+                                        .help("可一键关闭系统 ⌃空格 切输入法（立刻可用），或保留系统键并去 ChatGPT 修改快捷键")
                                     } else {
                                         Button("学习按键") { m.learn() }
                                             .buttonStyle(.plain)

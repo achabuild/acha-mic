@@ -689,16 +689,15 @@ import SwiftUI
         return true
     }
 
-    func useAltSkydiveShortcut() {
+    func openChatGPTForShortcut() {
         stopRecordingShortcut()
         stopRecordingSkydiveShortcut()
-        if isSkydivePreset {
-            customShortcut = .skydiveAlt
+        if let url = CursorDelivery.chatGPTAppURL() {
+            NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            hint = "在 ChatGPT 改好键后，点上方 ✎ 录成同键"
         } else {
-            skydiveShortcut = .skydiveAlt
+            hint = "未找到 ChatGPT，请安装后修改快捷键"
         }
-        chime("Pop")
-        hint = "已改为 ⌥⌘S，请在 ChatGPT 设置同步改为 ⌥⌘S"
         onStatus()
     }
 

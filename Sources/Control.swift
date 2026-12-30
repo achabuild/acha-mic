@@ -35,7 +35,6 @@ struct CustomShortcut: Codable, Equatable {
 
     static let defaultCustom = CustomShortcut(keyCode: UInt16(kVK_Space), modifiers: CGEventFlags.maskAlternate.rawValue)
     static let skydiveDefault = CustomShortcut(keyCode: UInt16(kVK_Space), modifiers: CGEventFlags.maskControl.rawValue)
-    static let skydiveAlt = CustomShortcut(keyCode: UInt16(kVK_ANSI_S), modifiers: CGEventFlags([.maskAlternate, .maskCommand]).rawValue)
 
     var flags: CGEventFlags { CGEventFlags(rawValue: modifiers) }
 
@@ -160,6 +159,8 @@ enum CursorDelivery {
     }
 
     static func diagLog(_ message: String) {
+        guard ProcessInfo.processInfo.environment["ACHA_MIC_DEBUG"] == "1" ||
+              UserDefaults.standard.bool(forKey: "debugLog") else { return }
         let url = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Logs/AchaMic.log")
         let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
