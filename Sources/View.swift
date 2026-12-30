@@ -192,6 +192,11 @@ struct Home: View {
                 ? "任意界面双击侧键直接触发 \(m.customShortcut.label) · ⌃⌥Esc 停止"
                 : "任意界面按 ⌃⌥空格 触发 \(m.customShortcut.label) · ⌃⌥Esc 停止"
         }
+        if m.skydiveActive {
+            return m.ready
+                ? "有框听写 · 无框或说「打开 Skydive」唤起 \(m.skydiveShortcut.label)"
+                : "⌃⌥空格 听写 · 无框或说「打开 Skydive」唤起 \(m.skydiveShortcut.label)"
+        }
         let key = m.ready ? "双击侧键" : "⌃⌥空格"
         if m.output == .local { return "\(key)听写 · 仅存入下方草稿" }
         if m.output == .send { return m.ready ? "双击开始 · 再双击结束并发送" : "⌃⌥空格 开始 · 再按结束并发送" }
@@ -305,8 +310,49 @@ struct Home: View {
 
                     // Block 2: Delivery rhythm
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(m.engine == .external && m.preset == .custom ? "方式" : "发送")
-                            .font(.system(size: 11.5, weight: .medium)).foregroundStyle(quietInk)
+                        HStack {
+                            Text(m.engine == .external && m.preset == .custom ? "方式" : "发送")
+                                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(quietInk)
+                            Spacer()
+                            if m.engine == .external && !m.isGlobalTrigger {
+                                HStack(spacing: 6) {
+                                    Button {
+                                        m.skydiveLink.toggle()
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Circle()
+                                                .fill(m.skydiveLink ? mint : quietInk)
+                                                .frame(width: 5, height: 5)
+                                            Text("联动 Skydive")
+                                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                                .foregroundStyle(m.skydiveLink ? mint : secondaryInk)
+                                        }
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(m.skydiveLink ? mint.opacity(0.14) : pillTrack, in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(m.stage == .writing || m.delivering || m.finishing || m.pending)
+                                    .help("无需切换模式：无输入框时双击侧键直接唤起 Skydive；在输入框内说「打开 Skydive」也可直接唤醒。")
+
+                                    if m.skydiveLink {
+                                        Button(m.recordingSkydiveShortcut ? "请按键…" : m.skydiveShortcut.label) {
+                                            if m.recordingSkydiveShortcut { m.stopRecordingSkydiveShortcut() }
+                                            else { m.startRecordingSkydiveShortcut() }
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 11, design: .rounded))
+                                        .foregroundStyle(amber)
+                                        .disabled(m.running)
+                                        .help("点击修改 Skydive 唤起快捷键（右键可恢复默认 ⌃空格）")
+                                        .contextMenu {
+                                            Button("恢复默认 ⌃空格") { m.skydiveShortcut = .skydiveDefault }
+                                                .disabled(m.running)
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         QuietSegmented(options: actionOptions, selection: $m.output, disabled: m.stage == .writing || m.delivering || m.finishing || m.pending)
                         Text(gestureWhisper)
                             .font(.system(size: 11.5))

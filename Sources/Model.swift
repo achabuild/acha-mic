@@ -26,6 +26,7 @@ import SwiftUI
             offlineError = false
             stopLearning()
             stopRecordingShortcut()
+            stopRecordingSkydiveShortcut()
             onStatus()
         }
     }
@@ -54,6 +55,24 @@ import SwiftUI
     }
 
     @Published var recordingShortcut = false
+    @Published var skydiveLink = UserDefaults.standard.bool(forKey: "skydiveLink") {
+        didSet {
+            UserDefaults.standard.set(skydiveLink, forKey: "skydiveLink")
+            if !skydiveLink { stopRecordingSkydiveShortcut() }
+            hint = ""
+            onStatus()
+        }
+    }
+    @Published var skydiveShortcut: CustomShortcut = {
+        if let data = UserDefaults.standard.data(forKey: "skydiveShortcut"),
+           let saved = try? JSONDecoder().decode(CustomShortcut.self, from: data) {
+            return saved
+        }
+        return .skydiveDefault
+    }() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(skydiveShortcut), forKey: "skydiveShortcut") }
+    }
+    @Published var recordingSkydiveShortcut = false
     @Published var output: Output = {
         if let raw = UserDefaults.standard.string(forKey: "output"), let val = Output(rawValue: raw) { return val }
         return .insert
@@ -121,6 +140,7 @@ import SwiftUI
     var stage: Stage { session.stage }
     var isGlobalTrigger: Bool { engine == .external && preset == .custom && output == .global }
     var isSkydivePreset: Bool { isGlobalTrigger && customShortcut == .skydiveDefault }
+    var skydiveActive: Bool { engine == .external && !isGlobalTrigger && skydiveLink }
 
     var deviceBadge: String {
         if engine == .external {
@@ -274,6 +294,7 @@ import SwiftUI
 
     func startRecordingShortcut() {
         stopRecordingShortcut()
+        stopRecordingSkydiveShortcut()
         recordingShortcut = true
         shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
@@ -318,6 +339,45 @@ import SwiftUI
         recordingShortcut = false
         if let monitor = shortcutMonitor { NSEvent.removeMonitor(monitor) }
         shortcutMonitor = nil
+    }
+
+    func startRecordingSkydiveShortcut() {
+        stopRecordingShortcut()
+        stopRecordingSkydiveShortcut()
+        recordingSkydiveShortcut = true
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if event.keyCode == 53 {
+                self.stopRecordingSkydiveShortcut()
+                return nil
+            }
+            var cgFlags: CGEventFlags = []
+            let m = event.modifierFlags
+            if m.contains(.control) { cgFlags.insert(.maskControl) }
+            if m.contains(.option) { cgFlags.insert(.maskAlternate) }
+            if m.contains(.shift) { cgFlags.insert(.maskShift) }
+            if m.contains(.command) { cgFlags.insert(.maskCommand) }
+            if m.contains(.function) { cgFlags.insert(.maskSecondaryFn) }
+            guard !cgFlags.isEmpty else { return nil }
+            let candidate = CustomShortcut(keyCode: event.keyCode, modifiers: cgFlags.rawValue)
+            guard !candidate.isReserved else {
+                self.hint = "与内置快捷键冲突，请换一个组合键"
+                self.chime("Basso")
+                return nil
+            }
+            self.skydiveShortcut = candidate
+            self.hint = ""
+            self.stopRecordingSkydiveShortcut()
+            return nil
+        }
+    }
+
+    func stopRecordingSkydiveShortcut() {
+        recordingSkydiveShortcut = false
+        if !recordingShortcut, let monitor = shortcutMonitor {
+            NSEvent.removeMonitor(monitor)
+            shortcutMonitor = nil
+        }
     }
 
     func learn() {
@@ -381,6 +441,7 @@ import SwiftUI
         guard !running, !delivering else { return }
         stopLearning()
         stopRecordingShortcut()
+        stopRecordingSkydiveShortcut()
         refresh()
         hint = ""
         hidInfo = ""
@@ -512,19 +573,28 @@ import SwiftUI
         if stage != .writing {
             if fromHardware && output == .insert {
                 guard let window = CursorDelivery.Window.current() else {
-                    hint = "请先切到目标窗口"
+                    if skydiveActive {
+                        triggerSkydive(fromHardware: true, message: "无输入框 · 已唤起 Skydive（\(skydiveShortcut.label)）")
+                    } else {
+                        hint = "请先切到目标窗口"
+                    }
                     return
                 }
-                pendingSince = ProcessInfo.processInfo.systemUptime
-                pendingTarget = CursorDelivery.Target.capture(in: window)
-                pendingStartTask = Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(780))
-                    guard !Task.isCancelled, let self, self.live else { return }
-                    self.clearPending()
-                    guard window.active else { self.hint = "窗口已切换，未启动听写"; return }
-                    self.beginDictation()
+                let existing = CursorDelivery.Target.capture(in: window)
+                if existing?.initial?.hasBody == true {
+                    pendingSince = ProcessInfo.processInfo.systemUptime
+                    pendingTarget = existing
+                    pendingStartTask = Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(780))
+                        guard !Task.isCancelled, let self, self.live else { return }
+                        self.clearPending()
+                        guard window.active else { self.hint = "窗口已切换，未启动听写"; return }
+                        self.beginDictation(fromHardware: true)
+                    }
+                } else {
+                    beginDictation(fromHardware: true)
                 }
-            } else { beginDictation() }
+            } else { beginDictation(fromHardware: fromHardware) }
             return
         }
         if engine == .external { endExternalDictation(); return }
@@ -610,12 +680,46 @@ import SwiftUI
         return true
     }
 
-    private func beginDictation() {
+    private func triggerSkydive(fromHardware: Bool, message: String) {
+        let shortcut = skydiveShortcut
+        globalDispatchTask?.cancel()
+        let fire = { [weak self] in
+            guard let self, self.live else { return }
+            do {
+                try CursorDelivery.triggerGlobalShortcut(shortcut)
+                self.chime("Tink")
+                self.hint = message
+                self.pulseGlobal()
+            } catch {
+                self.chime("Basso")
+                self.hint = error.localizedDescription
+            }
+        }
+        if fromHardware {
+            fire()
+        } else {
+            globalDispatchTask = Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                fire()
+            }
+        }
+    }
+
+    private func beginDictation(fromHardware: Bool = false) {
         if engine == .offline { perform(session.toggle()); return }
         do {
             guard captureInput(), let origin, origin.active, target != nil ||
                     NSRunningApplication(processIdentifier: origin.pid)?.bundleIdentifier == "com.tencent.xinWeChat"
-            else { throw Failure("请先点入目标输入框") }
+            else {
+                target = nil
+                origin = nil
+                if skydiveActive {
+                    triggerSkydive(fromHardware: fromHardware, message: "无输入框 · 已唤起 Skydive（\(skydiveShortcut.label)）")
+                    return
+                }
+                throw Failure("请先点入目标输入框")
+            }
             panelSeen = preset == .weType && CursorDelivery.isWeTypeVoiceOpen()
             if !panelSeen { try CursorDelivery.triggerExternalVoice(preset: preset, custom: customShortcut) }
             writingStartedAt = Date()
@@ -667,10 +771,18 @@ import SwiftUI
                 chime("Pop")
                 try await Task.sleep(for: .milliseconds(isWeType ? 260 : 480))
                 guard let field, field.focused else { throw Failure("无法确认输入框，未发送") }
-                if try await field.finish(send: shouldSend) {
+                let allowSkydive = skydiveActive
+                switch try await field.finish(send: shouldSend, allowSkydiveCommand: allowSkydive) {
+                case .sentReturn:
                     chime("Glass")
                     hint = "已发送回车"
-                } else {
+                case .triggeredSkydive:
+                    try await Task.sleep(for: .milliseconds(80))
+                    try CursorDelivery.triggerGlobalShortcut(skydiveShortcut)
+                    chime("Tink")
+                    hint = "已唤起 Skydive（\(skydiveShortcut.label)）"
+                    pulseGlobal()
+                case .kept:
                     hint = "已填入，请检查文字"
                 }
             } catch is CancellationError {
@@ -685,11 +797,12 @@ import SwiftUI
         guard !delivering else { return }
         if pendingStartTask != nil { clearPending(); hint = "已取消启动"; return }
         reviewState = nil
-        if isGlobalTrigger && live {
+        if (isGlobalTrigger || (skydiveActive && stage != .writing)) && live {
             globalDispatchTask?.cancel()
             globalDispatchTask = Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(150))
-                guard !Task.isCancelled, let self, self.live, self.isGlobalTrigger else { return }
+                guard !Task.isCancelled, let self, self.live,
+                      self.isGlobalTrigger || (self.skydiveActive && self.stage != .writing) else { return }
                 do {
                     try CursorDelivery.triggerDoubleEscape()
                     self.chime("Bottle")

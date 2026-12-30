@@ -29,6 +29,19 @@ struct InputState: Equatable {
         let body = old.text + added[..<match.lowerBound]
         return body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : String(body)
     }
+
+    func removingSkydiveCommand(since old: Self) -> String? {
+        guard old.atEnd, atEnd, let added = insertion(since: old) else { return nil }
+        let pattern = #"^[，、,.\s]*(打开|开启|唤醒|呼叫|启动|召唤)\s*sky\s*dive[，。？！、,.!?\s]*$"#
+        guard added.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
+        return old.text
+    }
+}
+
+enum FinishResult: Equatable {
+    case kept
+    case sentReturn
+    case triggeredSkydive
 }
 
 extension CursorDelivery {
@@ -95,20 +108,12 @@ extension CursorDelivery {
             try postKey(CGKeyCode(kVK_Return), pid: window.pid)
         }
 
-        @MainActor func finish(send: Bool) async throws -> Bool {
-            guard let initial, let after = current, after.insertion(since: initial) != nil else {
-                throw Failure("未确认新增文字，请检查输入框")
-            }
-            if send {
-                try pressReturn(matching: after)
-                return true
-            }
-            guard let body = after.removingCommand(since: initial) else { return false }
+        @MainActor private func deleteTail(from after: InputState, to body: String, errorMessage: String) async throws -> InputState {
             // Validate each deletion. Never overwrite a whole editor if it ignores a key.
             var expected = after
             while expected.text != body {
                 guard current == expected, expected.text.count > body.count else {
-                    throw Failure("口令未移除，请检查输入框")
+                    throw Failure(errorMessage)
                 }
                 try postKey(CGKeyCode(kVK_Delete), pid: window.pid)
                 let remaining = String(expected.text.dropLast())
@@ -118,8 +123,25 @@ extension CursorDelivery {
                     if current == expected { break }
                 }
             }
+            return expected
+        }
+
+        @MainActor func finish(send: Bool, allowSkydiveCommand: Bool = false) async throws -> FinishResult {
+            guard let initial, let after = current, after.insertion(since: initial) != nil else {
+                throw Failure("未确认新增文字，请检查输入框")
+            }
+            if allowSkydiveCommand, let body = after.removingSkydiveCommand(since: initial) {
+                _ = try await deleteTail(from: after, to: body, errorMessage: "唤醒口令未移除，请检查输入框")
+                return .triggeredSkydive
+            }
+            if send {
+                try pressReturn(matching: after)
+                return .sentReturn
+            }
+            guard let body = after.removingCommand(since: initial) else { return .kept }
+            let expected = try await deleteTail(from: after, to: body, errorMessage: "口令未移除，请检查输入框")
             try pressReturn(matching: expected)
-            return true
+            return .sentReturn
         }
     }
 }

@@ -39,6 +39,8 @@ Open the DMG, drag Acha Mic into Applications, then launch it from there. Quit t
 | 全局唤起 · Global | Available under 自定义 (Custom). Fires the configured global shortcut immediately from any screen with no text field or window lock—ideal for ChatGPT Skydive (`⌃Space` one-click preset) or other global voice overlays. Press `⌃⌥Esc` to send double-`Esc` to stop a running task. |
 | 仅草稿 · Draft only | On-device mode only. Edit or copy the transcript in Acha Mic. No external paste or Return. |
 
+**Skydive link (联动 Skydive)** lets you stay in your daily WeType / System Dictation mode without switching presets: when no editable field is available (e.g. Desktop, Finder, reading a page), double-clicking the mic immediately fires the Skydive shortcut (`⌃Space` by default, editable inline). Inside an editable field, dictate “打开 Skydive” (or “唤醒 Skydive”) to strip the command and summon Skydive. Press `⌃⌥Esc` while idle to send double-`Esc` to stop a running Skydive task.
+
 **Return without dictation** works in review mode while idle. Focus a field with text and double-click twice, roughly half a second apart. The second double-click must arrive within 780 ms. Once dictation starts, the next double-click ends it. Use ⌃⌥Space to skip the initial delay.
 
 While enabled, ⌃⌥Space toggles dictation, ⌃⌥Return presses Return while idle and ⌃⌥Esc cancels a pending start or stops the current session. External voice tools may keep recognized text. Draft only disables Return.
