@@ -271,4 +271,142 @@ extension CursorDelivery {
             return .sentReturn
         }
     }
+
+    /// Clipboard-bridged target for WeChat 4.x (Qt), whose composer hides AXValue / AXSelectedTextRange.
+    struct OpaqueTarget {
+        let window: Window
+        let initialText: String
+        let hasInitialAttachment: Bool
+
+        @MainActor static func capture(in window: Window) -> Self {
+            guard window.active else { return Self(window: window, initialText: "", hasInitialAttachment: true) }
+            let pb = NSPasteboard.general
+            let backup = snapshotPasteboard(pb)
+            defer { restorePasteboard(pb, items: backup) }
+
+            let stamp = pb.clearContents()
+            do {
+                try postKey(CGKeyCode(kVK_ANSI_A), flags: .maskCommand, tap: .cghidEventTap)
+                usleep(35_000)
+                try postKey(CGKeyCode(kVK_ANSI_C), flags: .maskCommand, tap: .cghidEventTap)
+            } catch {
+                return Self(window: window, initialText: "", hasInitialAttachment: true)
+            }
+
+            var copied = false
+            for _ in 0..<5 {
+                usleep(20_000)
+                if pb.changeCount != stamp { copied = true; break }
+            }
+            guard copied else {
+                diagLog("opaque capture: empty composer")
+                return Self(window: window, initialText: "", hasInitialAttachment: false)
+            }
+            let hasAttachment = pasteboardHasAttachment(pb)
+            let text = pb.string(forType: .string) ?? ""
+            // Collapse selection back to the end so dictation appends cleanly.
+            try? postKey(CGKeyCode(kVK_RightArrow), flags: [], tap: .cghidEventTap)
+            usleep(25_000)
+            diagLog("opaque capture: initLen=\(text.count) attachment=\(hasAttachment)")
+            return Self(window: window, initialText: text, hasInitialAttachment: hasAttachment)
+        }
+
+        @MainActor func finish(send: Bool, allowSkydiveCommand: Bool = false) async throws -> FinishResult {
+            guard window.active else { throw Failure("已切换窗口，未发送") }
+            guard !hasInitialAttachment else { throw Failure("输入框含附件，请手动发送") }
+
+            let pb = NSPasteboard.general
+            let backup = snapshotPasteboard(pb)
+            var keepPasteboardBriefly = false
+            defer {
+                if keepPasteboardBriefly {
+                    let expectedChange = pb.changeCount
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(160))
+                        if pb.changeCount == expectedChange {
+                            restorePasteboard(pb, items: backup)
+                        }
+                    }
+                } else {
+                    restorePasteboard(pb, items: backup)
+                }
+            }
+
+            func copyCurrent() async throws -> (text: String, hasAttachment: Bool, copied: Bool) {
+                let stamp = pb.clearContents()
+                try postKey(CGKeyCode(kVK_ANSI_A), flags: .maskCommand, tap: .cghidEventTap)
+                try await Task.sleep(for: .milliseconds(45))
+                try postKey(CGKeyCode(kVK_ANSI_C), flags: .maskCommand, tap: .cghidEventTap)
+                var copied = false
+                for _ in 0..<8 {
+                    try await Task.sleep(for: .milliseconds(20))
+                    if pb.changeCount != stamp { copied = true; break }
+                }
+                guard copied else { return ("", false, false) }
+                return (pb.string(forType: .string) ?? "", pasteboardHasAttachment(pb), true)
+            }
+
+            var snap = try await copyCurrent()
+            if snap.text == initialText {
+                // WeType occasionally finishes committing slightly later into Qt editors.
+                try? postKey(CGKeyCode(kVK_RightArrow), flags: [], tap: .cghidEventTap)
+                try await Task.sleep(for: .milliseconds(200))
+                guard window.active else { throw Failure("已切换窗口，未发送") }
+                snap = try await copyCurrent()
+            }
+
+            guard snap.copied else {
+                diagLog("opaque finish: nothing copied")
+                throw Failure("未确认新增文字，请检查输入框")
+            }
+            guard !snap.hasAttachment else {
+                try? postKey(CGKeyCode(kVK_RightArrow), flags: [], tap: .cghidEventTap)
+                throw Failure("输入框含附件，请手动发送")
+            }
+
+            let before = InputState(text: initialText, selection: NSRange(location: initialText.utf16.count, length: 0))
+            let after = InputState(text: snap.text, selection: NSRange(location: snap.text.utf16.count, length: 0))
+            diagLog("opaque finish: initLen=\(before.text.count) afterLen=\(after.text.count) send=\(send) skyCmd=\(allowSkydiveCommand)")
+
+            guard after.insertion(since: before) != nil else {
+                try? postKey(CGKeyCode(kVK_RightArrow), flags: [], tap: .cghidEventTap)
+                throw Failure("未确认新增文字，请检查输入框")
+            }
+
+            if allowSkydiveCommand, let body = after.removingSkydiveCommand(since: before) {
+                diagLog("opaque finish: matched skydive cmd, bodyLen=\(body.count)")
+                if body.isEmpty {
+                    try postKey(CGKeyCode(kVK_Delete), flags: [], tap: .cghidEventTap)
+                } else {
+                    writeTransientString(body, to: pb)
+                    keepPasteboardBriefly = true
+                    try postKey(CGKeyCode(kVK_ANSI_V), flags: .maskCommand, tap: .cghidEventTap)
+                }
+                try await Task.sleep(for: .milliseconds(80))
+                return .triggeredSkydive
+            }
+
+            if send {
+                try postKey(CGKeyCode(kVK_RightArrow), flags: [], tap: .cghidEventTap)
+                try await Task.sleep(for: .milliseconds(45))
+                guard window.active else { throw Failure("已切换窗口，未发送") }
+                try postKey(CGKeyCode(kVK_Return), flags: [], tap: .cghidEventTap)
+                return .sentReturn
+            }
+
+            guard let body = after.removingCommand(since: before) else {
+                try? postKey(CGKeyCode(kVK_RightArrow), flags: [], tap: .cghidEventTap)
+                return .kept
+            }
+
+            diagLog("opaque finish: matched confirm-send, replacing with bodyLen=\(body.count)")
+            writeTransientString(body, to: pb)
+            keepPasteboardBriefly = true
+            try postKey(CGKeyCode(kVK_ANSI_V), flags: .maskCommand, tap: .cghidEventTap)
+            try await Task.sleep(for: .milliseconds(100))
+            guard window.active else { throw Failure("已切换窗口，未发送") }
+            try postKey(CGKeyCode(kVK_Return), flags: [], tap: .cghidEventTap)
+            return .sentReturn
+        }
+    }
 }

@@ -101,6 +101,7 @@ import SwiftUI
     private var globalPulseTask: Task<Void, Never>?
     private var globalDispatchTask: Task<Void, Never>?
     private var target: CursorDelivery.Target?
+    private var opaqueTarget: CursorDelivery.OpaqueTarget?
     private var origin: CursorDelivery.Window?
     private var pendingTarget: CursorDelivery.Target?
     private var reviewState: InputState?
@@ -241,6 +242,7 @@ import SwiftUI
                         Date().timeIntervalSince(self.writingStartedAt) > 2.5 {
                         self.session.stage = .waiting
                         self.target = nil
+                        self.opaqueTarget = nil
                         self.origin = nil
                         self.hint = self.panelSeen ? "" : "请检查微信输入法的 Fn + 空格"
                         self.onStatus()
@@ -540,6 +542,7 @@ import SwiftUI
         clearPending()
         deliveryTask?.cancel()
         target = nil
+        opaqueTarget = nil
         origin = nil
         reviewState = nil
         listening = false
@@ -684,8 +687,12 @@ import SwiftUI
         reviewState = nil
         origin = CursorDelivery.Window.current()
         target = nil
+        opaqueTarget = nil
         guard let origin, CursorDelivery.ensureInputFocused(), origin.active else { return false }
         target = CursorDelivery.Target.capture(in: origin)
+        if target == nil && CursorDelivery.isWeChat(pid: origin.pid) {
+            opaqueTarget = CursorDelivery.OpaqueTarget.capture(in: origin)
+        }
         return true
     }
 
@@ -767,10 +774,9 @@ import SwiftUI
     private func beginDictation(fromHardware: Bool = false) {
         if engine == .offline { perform(session.toggle()); return }
         do {
-            guard captureInput(), let origin, origin.active, target != nil ||
-                    NSRunningApplication(processIdentifier: origin.pid)?.bundleIdentifier == "com.tencent.xinWeChat"
-            else {
+            guard captureInput(), let origin, origin.active, target != nil || opaqueTarget != nil else {
                 target = nil
+                opaqueTarget = nil
                 origin = nil
                 if skydiveActive {
                     triggerSkydive(fromHardware: fromHardware, message: "无输入框 · 已唤起 Skydive（\(skydiveShortcut.label)）")
@@ -787,6 +793,7 @@ import SwiftUI
             onStatus()
         } catch {
             target = nil
+            opaqueTarget = nil
             origin = nil
             chime("Basso")
             hint = error.localizedDescription
@@ -797,8 +804,10 @@ import SwiftUI
         let isWeType = preset == .weType
         let shouldSend = output == .send
         let field = target
+        let opaque = opaqueTarget
         let window = origin
         target = nil
+        opaqueTarget = nil
         origin = nil
         session.stage = .waiting
         delivering = true
@@ -828,9 +837,16 @@ import SwiftUI
                 }
                 chime("Pop")
                 try await Task.sleep(for: .milliseconds(isWeType ? 140 : 320))
-                guard let field, field.focused else { throw Failure("无法确认输入框，未发送") }
                 let allowSkydive = skydiveActive
-                switch try await field.finish(send: shouldSend, allowSkydiveCommand: allowSkydive) {
+                let result: FinishResult
+                if let field, field.focused {
+                    result = try await field.finish(send: shouldSend, allowSkydiveCommand: allowSkydive)
+                } else if let opaque {
+                    result = try await opaque.finish(send: shouldSend, allowSkydiveCommand: allowSkydive)
+                } else {
+                    throw Failure("无法确认输入框，未发送")
+                }
+                switch result {
                 case .sentReturn:
                     chime("Glass")
                     hint = "已发送回车"
@@ -878,6 +894,7 @@ import SwiftUI
             session.stage = .waiting
             origin = nil
             target = nil
+            opaqueTarget = nil
             chime("Bottle")
             hint = "已取消听写"
             onStatus()
