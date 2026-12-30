@@ -95,6 +95,7 @@ struct QuietSegmented<T: Hashable>: View {
     let options: [(T, String)]
     @Binding var selection: T
     var disabled = false
+    var expand = false
 
     var body: some View {
         HStack(spacing: 2) {
@@ -107,7 +108,8 @@ struct QuietSegmented<T: Hashable>: View {
                     Text(title)
                         .font(.system(size: 12, weight: selected ? .medium : .regular))
                         .foregroundStyle(selected ? ink : secondaryInk)
-                        .padding(.horizontal, 11)
+                        .padding(.horizontal, expand ? 6 : 11)
+                        .frame(maxWidth: expand ? .infinity : nil)
                         .frame(height: 28)
                         .background(selected ? pillActive : .clear, in: RoundedRectangle(cornerRadius: 7))
                 }
@@ -115,8 +117,39 @@ struct QuietSegmented<T: Hashable>: View {
             }
         }
         .padding(3)
+        .frame(maxWidth: expand ? .infinity : nil)
         .background(pillTrack, in: RoundedRectangle(cornerRadius: 9))
         .opacity(disabled ? 0.5 : 1)
+    }
+}
+
+struct MintSwitch: View {
+    @Binding var isOn: Bool
+    var disabled = false
+
+    var body: some View {
+        Button {
+            guard !disabled else { return }
+            withAnimation(.easeInOut(duration: 0.16)) {
+                isOn.toggle()
+            }
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(isOn ? mint : Color.white.opacity(0.14))
+                    .frame(width: 30, height: 17)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 13, height: 13)
+                    .shadow(color: .black.opacity(0.28), radius: 1.5, y: 1)
+                    .padding(2)
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1)
+        .accessibilityLabel("联动 Skydive")
+        .accessibilityValue(isOn ? "已开启" : "已关闭")
     }
 }
 
@@ -306,9 +339,9 @@ struct Home: View {
                 .frame(width: 184)
 
                 // Right: Ultra-Clean Control Column
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 14) {
                     // Block 1: Voice source
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 7) {
                         HStack {
                             Text("语音").font(.system(size: 11.5, weight: .medium)).foregroundStyle(quietInk)
                             Spacer()
@@ -345,55 +378,67 @@ struct Home: View {
                                 }
                             }
                         }
-                        QuietSegmented(options: voiceOptions, selection: voiceModeBinding, disabled: m.running)
+                        QuietSegmented(options: voiceOptions, selection: voiceModeBinding, disabled: m.running, expand: true)
                     }
 
                     // Block 2: Delivery rhythm
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text(m.engine == .external && m.preset == .custom ? "方式" : "发送")
-                                .font(.system(size: 11.5, weight: .medium)).foregroundStyle(quietInk)
-                            Spacer()
-                            if m.engine == .external && !m.isGlobalTrigger {
-                                HStack(spacing: 8) {
-                                    if m.skydiveLink {
-                                        ShortcutKeycap(
-                                            label: m.skydiveShortcut.label,
-                                            recording: m.recordingSkydiveShortcut,
-                                            disabled: m.running
-                                        ) {
-                                            if m.recordingSkydiveShortcut { m.stopRecordingSkydiveShortcut() }
-                                            else { m.startRecordingSkydiveShortcut() }
-                                        }
-                                        .help("点击修改 Skydive 唤起快捷键（右键可恢复默认 ⌃空格）")
-                                        .contextMenu {
-                                            Button("恢复默认 ⌃空格") { m.skydiveShortcut = .skydiveDefault }
-                                                .disabled(m.running)
-                                        }
-                                    }
-
-                                    HStack(spacing: 5) {
-                                        Text("联动 Skydive")
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(m.skydiveLink ? ink.opacity(0.88) : secondaryInk)
-                                        Toggle("", isOn: $m.skydiveLink)
-                                            .toggleStyle(.switch)
-                                            .controlSize(.mini)
-                                            .labelsHidden()
-                                            .tint(mint)
-                                    }
-                                    .disabled(m.stage == .writing || m.delivering || m.finishing || m.pending)
-                                    .help("无需切换模式：无输入框时双击侧键直接唤起 Skydive；在输入框内说「打开 Skydive」也可直接唤醒。")
-                                }
-                            }
-                        }
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text(m.engine == .external && m.preset == .custom ? "方式" : "发送")
+                            .font(.system(size: 11.5, weight: .medium)).foregroundStyle(quietInk)
                         QuietSegmented(options: actionOptions, selection: $m.output, disabled: m.stage == .writing || m.delivering || m.finishing || m.pending)
-                        Text(gestureWhisper)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(m.engine == .offline && !m.hint.isEmpty ? amber : secondaryInk)
-                            .lineLimit(2)
-                            .help(m.ready && m.output == .insert ? "待命时连续双击两次，间隔约半秒，单独发送回车。" : gestureWhisper)
-                            .padding(.top, 2)
+                        if !(m.engine == .external && !m.isGlobalTrigger) {
+                            Text(gestureWhisper)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(m.engine == .offline && !m.hint.isEmpty ? amber : secondaryInk)
+                                .lineLimit(2)
+                                .help(m.ready && m.output == .insert ? "待命时连续双击两次，间隔约半秒，单独发送回车。" : gestureWhisper)
+                                .padding(.top, 2)
+                        }
+                    }
+
+                    // Block 2.5: Clean left-aligned Skydive link bar (external dictation modes)
+                    if m.engine == .external && !m.isGlobalTrigger {
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                Text("联动 Skydive")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundStyle(m.skydiveLink ? ink : secondaryInk)
+
+                                if m.skydiveLink {
+                                    ShortcutKeycap(
+                                        label: m.skydiveShortcut.label,
+                                        recording: m.recordingSkydiveShortcut,
+                                        disabled: m.running
+                                    ) {
+                                        if m.recordingSkydiveShortcut { m.stopRecordingSkydiveShortcut() }
+                                        else { m.startRecordingSkydiveShortcut() }
+                                    }
+                                    .help("点击修改 Skydive 唤起快捷键（右键可恢复默认 ⌃空格）")
+                                    .contextMenu {
+                                        Button("恢复默认 ⌃空格") { m.skydiveShortcut = .skydiveDefault }
+                                            .disabled(m.running)
+                                    }
+                                }
+
+                                Spacer()
+
+                                MintSwitch(
+                                    isOn: $m.skydiveLink,
+                                    disabled: m.stage == .writing || m.delivering || m.finishing || m.pending
+                                )
+                            }
+                            .padding(.horizontal, 11)
+                            .frame(height: 34)
+                            .background(pillTrack, in: RoundedRectangle(cornerRadius: 9))
+                            .help("无需切换模式：无输入框时双击侧键直接唤起 Skydive；在输入框内说「打开 Skydive」也可直接唤醒。")
+
+                            Text(gestureWhisper)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(secondaryInk)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.9)
+                                .help(m.ready && m.output == .insert ? "待命时连续双击两次，间隔约半秒，单独发送回车。" : gestureWhisper)
+                        }
                     }
 
                     // Block 3: Offline draft OR subtle hardware button line
