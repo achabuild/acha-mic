@@ -455,19 +455,34 @@ struct Home: View {
                                     Button("取消") { m.stopLearning(); m.hidInfo = "" }
                                         .buttonStyle(.plain).font(.system(size: 11.5)).foregroundStyle(secondaryInk)
                                 } else {
-                                    Circle().fill(m.ready ? mint : quietInk).frame(width: 6, height: 6)
+                                    Circle().fill(m.hasCtrlSpaceConflict ? amber : (m.ready ? mint : quietInk)).frame(width: 6, height: 6)
                                     Text(m.feedback)
                                         .font(.system(size: 12))
-                                        .foregroundStyle(!m.hint.isEmpty ? amber : secondaryInk)
+                                        .foregroundStyle((!m.hint.isEmpty || m.hasCtrlSpaceConflict) ? amber : secondaryInk)
                                         .lineLimit(1)
                                         .minimumScaleFactor(0.88)
                                         .help(m.feedback)
                                     Spacer()
-                                    Button("学习按键") { m.learn() }
+                                    if m.hasCtrlSpaceConflict {
+                                        Button {
+                                            m.fixCtrlSpaceConflict()
+                                        } label: {
+                                            Text("一键关闭冲突")
+                                                .font(.system(size: 11, weight: .medium))
+                                                .foregroundStyle(Color.black)
+                                                .padding(.horizontal, 8)
+                                                .frame(height: 22)
+                                                .background(amber, in: RoundedRectangle(cornerRadius: 6))
+                                        }
                                         .buttonStyle(.plain)
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(quietInk)
-                                        .disabled(m.running)
+                                        .help("关闭 macOS「选择上一个输入源 (⌃空格)」系统快捷键并立即生效")
+                                    } else {
+                                        Button("学习按键") { m.learn() }
+                                            .buttonStyle(.plain)
+                                            .font(.system(size: 11.5))
+                                            .foregroundStyle(quietInk)
+                                            .disabled(m.running)
+                                    }
                                 }
                             }
                         }

@@ -142,6 +142,9 @@ import SwiftUI
     var isGlobalTrigger: Bool { engine == .external && preset == .custom && output == .global }
     var isSkydivePreset: Bool { isGlobalTrigger && customShortcut == .skydiveDefault }
     var skydiveActive: Bool { engine == .external && !isGlobalTrigger && skydiveLink }
+    var hasCtrlSpaceConflict: Bool {
+        ctrlSpaceConflict && ((skydiveActive && skydiveShortcut == .skydiveDefault) || isSkydivePreset)
+    }
 
     var deviceBadge: String {
         if engine == .external {
@@ -165,12 +168,12 @@ import SwiftUI
         if receiver == nil { return "未检测到 USB 接收器" }
         if !matched { return engine == .offline ? "可用 ⌃⌥空格 开始听写" : "请先学习麦克风按键" }
         if isGlobalTrigger {
-            if isSkydivePreset && ctrlSpaceConflict { return "系统输入法切换占用了 ⌃空格，请改键或关闭冲突" }
+            if isSkydivePreset && ctrlSpaceConflict { return "系统输入法占用了 ⌃空格" }
             if live { return "双击侧键直接唤起 \(customShortcut.label)" }
             return isSkydivePreset ? "Skydive 预设 · 任意界面直接唤起" : "任意界面直接触发 \(customShortcut.label)"
         }
         if skydiveActive && skydiveShortcut == .skydiveDefault && ctrlSpaceConflict {
-            return "系统输入法切换占用了 ⌃空格，请点 ✎ 改键或关闭冲突"
+            return "系统输入法占用了 ⌃空格"
         }
         if engine == .external && (preset != .weType || !checkedShortcut) && !live {
             return "先试 \(externalShortcutDisplay) 能否唤起听写"
@@ -686,10 +689,23 @@ import SwiftUI
         return true
     }
 
+    func fixCtrlSpaceConflict() {
+        if CursorDelivery.disableSystemControlSpace() {
+            ctrlSpaceConflict = false
+            chime("Glass")
+            hint = "已解除系统 ⌃空格 占用"
+        } else {
+            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!)
+            hint = "请在键盘快捷键中关闭 ⌃空格"
+        }
+        onStatus()
+    }
+
     private func fireSkydiveOrLaunch(shortcut: CustomShortcut, message: String) throws {
         if shortcut == .skydiveDefault && CursorDelivery.isControlSpaceTakenBySystem() {
+            ctrlSpaceConflict = true
             CursorDelivery.diagLog("skydive: blocked by macOS Ctrl+Space input source shortcut")
-            throw Failure("系统占用了 ⌃空格，请先改键或关闭输入法切换快捷键")
+            throw Failure("系统输入法占用了 ⌃空格")
         }
         if !CursorDelivery.isChatGPTRunning() {
             if let url = CursorDelivery.chatGPTAppURL() {

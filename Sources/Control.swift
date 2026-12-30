@@ -464,7 +464,8 @@ enum CursorDelivery {
     }
 
     static func isControlSpaceTakenBySystem() -> Bool {
-        guard let dict = UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys") else {
+        CFPreferencesAppSynchronize("com.apple.symbolichotkeys" as CFString)
+        guard let dict = CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString, "com.apple.symbolichotkeys" as CFString) as? [String: Any] else {
             return false
         }
         for key in ["60", "61"] {
@@ -476,6 +477,38 @@ enum CursorDelivery {
             if params[1] == kVK_Space && params[2] == 262144 { return true }
         }
         return false
+    }
+
+    static func disableSystemControlSpace() -> Bool {
+        CFPreferencesAppSynchronize("com.apple.symbolichotkeys" as CFString)
+        guard var dict = CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString, "com.apple.symbolichotkeys" as CFString) as? [String: Any] else {
+            return false
+        }
+        var changed = false
+        for key in ["60", "61"] {
+            guard var item = dict[key] as? [String: Any],
+                  (item["enabled"] as? Bool) == true || (item["enabled"] as? Int) == 1,
+                  let val = item["value"] as? [String: Any],
+                  let params = val["parameters"] as? [Int],
+                  params.count >= 3,
+                  params[1] == kVK_Space && params[2] == 262144 else { continue }
+            item["enabled"] = false
+            dict[key] = item
+            changed = true
+        }
+        guard changed else { return !isControlSpaceTakenBySystem() }
+        CFPreferencesSetAppValue("AppleSymbolicHotKeys" as CFString, dict as CFDictionary, "com.apple.symbolichotkeys" as CFString)
+        CFPreferencesAppSynchronize("com.apple.symbolichotkeys" as CFString)
+
+        let tool = "/System/Library/PrivateFrameworks/SystemAdministration.framework/Resources/activateSettings"
+        if FileManager.default.isExecutableFile(atPath: tool) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: tool)
+            proc.arguments = ["-u"]
+            try? proc.run()
+            proc.waitUntilExit()
+        }
+        return !isControlSpaceTakenBySystem()
     }
 
     static func isChatGPTRunning() -> Bool {
