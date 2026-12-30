@@ -9,6 +9,26 @@ struct InputState: Equatable {
     var atEnd: Bool { selection.length == 0 && selection.location == text.utf16.count }
     var hasBody: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
+    static func normalized(value: String, selection: NSRange, placeholders: [String] = []) -> InputState {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        if selection.location == 0 && selection.length == 0 && !trimmed.isEmpty {
+            let matchesPlaceholder = placeholders.contains { p in
+                let tp = p.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !tp.isEmpty && tp == trimmed
+            }
+            if matchesPlaceholder {
+                return InputState(text: "", selection: NSRange(location: 0, length: 0))
+            }
+        }
+        // Rich-text / contenteditable composers (Orca, ProseMirror, TipTap, Slack, Notion, ChatGPT)
+        // append a synthetic trailing "\n" after the caret while the caret sits at count - 1.
+        if selection.length == 0 && value.hasSuffix("\n") && selection.location == value.utf16.count - 1 {
+            let stripped = String(value.dropLast())
+            return InputState(text: stripped, selection: NSRange(location: stripped.utf16.count, length: 0))
+        }
+        return InputState(text: value, selection: selection)
+    }
+
     func insertion(since old: Self) -> String? {
         guard selection.length == 0, let original = Range(old.selection, in: old.text),
               let caret = Range(selection, in: text)?.lowerBound,
@@ -32,7 +52,7 @@ struct InputState: Equatable {
 
     func removingSkydiveCommand(since old: Self) -> String? {
         guard old.atEnd, atEnd, let added = insertion(since: old) else { return nil }
-        let pattern = #"^[，、,.\s]*(打开|开启|唤醒|呼叫|启动|召唤)\s*sky\s*dive[，。？！、,.!?\s]*$"#
+        let pattern = #"^[，、,.\s]*(打开|开启|唤醒|呼叫|启动|召唤)[，、,\s]*sky\s*dive[，。？！、,.!?\s]*$"#
         guard added.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
         return old.text
     }
@@ -66,7 +86,14 @@ extension CursorDelivery {
         @MainActor var field: AXUIElement? {
             guard let ref = axAttr(app, "AXFocusedUIElement") else { return nil }
             let el = ref as! AXUIElement
-            return isEditableInput(el) ? el : nil
+            guard isEditableInput(el) else { return nil }
+            let role = axAttr(el, "AXRole") as? String ?? ""
+            if !["AXTextArea", "AXTextField", "AXComboBox"].contains(role),
+               let ancestor = axAttr(el, "AXEditableAncestor") {
+                let host = ancestor as! AXUIElement
+                if isEditableInput(host) { return host }
+            }
+            return el
         }
     }
 
@@ -93,7 +120,15 @@ extension CursorDelivery {
             guard AXValueGetValue(ref as! AXValue, .cfRange, &range), range.location >= 0,
                   range.location <= value.utf16.count, range.length >= 0,
                   range.length <= value.utf16.count - range.location else { return nil }
-            return InputState(text: value, selection: NSRange(location: range.location, length: range.length))
+            let placeholders = [
+                axAttr(field, "AXPlaceholderValue") as? String,
+                axAttr(field, "AXDescription") as? String
+            ].compactMap { $0 }
+            return InputState.normalized(
+                value: value,
+                selection: NSRange(location: range.location, length: range.length),
+                placeholders: placeholders
+            )
         }
 
         @MainActor static func capture(in window: Window) -> Self? {
