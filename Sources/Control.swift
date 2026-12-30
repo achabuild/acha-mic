@@ -34,8 +34,15 @@ struct CustomShortcut: Codable, Equatable {
     let modifiers: UInt64
 
     static let defaultCustom = CustomShortcut(keyCode: UInt16(kVK_Space), modifiers: CGEventFlags.maskAlternate.rawValue)
+    static let skydiveDefault = CustomShortcut(keyCode: UInt16(kVK_Space), modifiers: CGEventFlags.maskControl.rawValue)
 
     var flags: CGEventFlags { CGEventFlags(rawValue: modifiers) }
+
+    var isReserved: Bool {
+        let mask: CGEventFlags = [.maskControl, .maskAlternate, .maskShift, .maskCommand, .maskSecondaryFn]
+        return flags.intersection(mask) == [.maskControl, .maskAlternate] &&
+            [kVK_Space, kVK_Return, kVK_Escape].contains(Int(keyCode))
+    }
 
     var label: String {
         var parts = ""
@@ -81,12 +88,28 @@ struct CustomShortcut: Codable, Equatable {
         case kVK_ANSI_X: return "X"
         case kVK_ANSI_Y: return "Y"
         case kVK_ANSI_Z: return "Z"
+        case kVK_ANSI_0: return "0"
+        case kVK_ANSI_1: return "1"
+        case kVK_ANSI_2: return "2"
+        case kVK_ANSI_3: return "3"
+        case kVK_ANSI_4: return "4"
+        case kVK_ANSI_5: return "5"
+        case kVK_ANSI_6: return "6"
+        case kVK_ANSI_7: return "7"
+        case kVK_ANSI_8: return "8"
+        case kVK_ANSI_9: return "9"
         case kVK_F1: return "F1"
         case kVK_F2: return "F2"
         case kVK_F3: return "F3"
         case kVK_F4: return "F4"
         case kVK_F5: return "F5"
         case kVK_F6: return "F6"
+        case kVK_F7: return "F7"
+        case kVK_F8: return "F8"
+        case kVK_F9: return "F9"
+        case kVK_F10: return "F10"
+        case kVK_F11: return "F11"
+        case kVK_F12: return "F12"
         default: return "Key\(code)"
         }
     }
@@ -96,6 +119,7 @@ enum Output: String, CaseIterable {
     case local = "只留草稿"
     case insert = "填入光标"
     case send = "填入并发送"
+    case global = "全局唤起"
 }
 
 enum CursorDelivery {
@@ -358,6 +382,67 @@ enum CursorDelivery {
             try triggerDoubleFn()
         case .custom:
             try postKey(CGKeyCode(custom.keyCode), flags: custom.flags, tap: .cghidEventTap)
+        }
+    }
+
+    @MainActor static func triggerGlobalShortcut(_ shortcut: CustomShortcut) throws {
+        guard AXIsProcessTrusted() else {
+            throw Failure("请先允许「辅助功能」权限，才能发送全局快捷键")
+        }
+        guard !shortcut.isReserved else {
+            throw Failure("与内置快捷键冲突，请更换组合键")
+        }
+        try postGlobalKey(CGKeyCode(shortcut.keyCode), flags: shortcut.flags)
+    }
+
+    @MainActor static func triggerDoubleEscape() throws {
+        guard AXIsProcessTrusted() else {
+            throw Failure("请先允许「辅助功能」权限，才能发送停止快捷键")
+        }
+        for i in 0..<2 {
+            try postKey(CGKeyCode(kVK_Escape), flags: [], tap: .cghidEventTap)
+            if i == 0 { usleep(110_000) }
+        }
+    }
+
+    @MainActor private static func postGlobalKey(_ code: CGKeyCode, flags: CGEventFlags) throws {
+        let src = CGEventSource(stateID: .hidSystemState)
+        let mods: [(CGEventFlags, CGKeyCode)] = [
+            (.maskControl, CGKeyCode(kVK_Control)),
+            (.maskAlternate, CGKeyCode(kVK_Option)),
+            (.maskShift, CGKeyCode(kVK_Shift)),
+            (.maskCommand, CGKeyCode(kVK_Command)),
+            (.maskSecondaryFn, CGKeyCode(kVK_Function))
+        ].filter { flags.contains($0.0) }
+
+        var activeFlags: CGEventFlags = []
+        for (flag, modCode) in mods {
+            activeFlags.insert(flag)
+            if let modDown = CGEvent(keyboardEventSource: src, virtualKey: modCode, keyDown: true) {
+                modDown.type = .flagsChanged
+                modDown.flags = activeFlags
+                modDown.post(tap: .cghidEventTap)
+                usleep(12_000)
+            }
+        }
+        guard let down = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: true),
+              let up = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: false) else {
+            throw Failure("无法发送全局快捷键，请检查辅助功能权限")
+        }
+        down.flags = flags
+        up.flags = flags
+        down.post(tap: .cghidEventTap)
+        usleep(25_000)
+        up.post(tap: .cghidEventTap)
+        usleep(15_000)
+        for (flag, modCode) in mods.reversed() {
+            activeFlags.remove(flag)
+            if let modUp = CGEvent(keyboardEventSource: src, virtualKey: modCode, keyDown: false) {
+                modUp.type = .flagsChanged
+                modUp.flags = activeFlags
+                modUp.post(tap: .cghidEventTap)
+                usleep(12_000)
+            }
         }
     }
 

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 @main struct Regression {
     static func main() {
@@ -34,6 +35,14 @@ import Foundation
         let other = Hardware.Receiver(vendor: 0x3547, product: 8, name: "Other mic")
         precondition(known.displayName == "LARK MIX" && known.matches(.larkMixDefault))
         precondition(other.displayName == "Other mic" && !other.matches(.larkMixDefault))
-        print("PASS: input changes, command removal, offline commands and device identity")
+        precondition(CustomShortcut.skydiveDefault.label == "⌃空格")
+        precondition(!CustomShortcut.skydiveDefault.isReserved)
+        precondition(!CustomShortcut.defaultCustom.isReserved)
+        precondition(CustomShortcut(keyCode: 49, modifiers: CGEventFlags([.maskControl, .maskAlternate]).rawValue).isReserved)
+        precondition(CustomShortcut(keyCode: 36, modifiers: CGEventFlags([.maskControl, .maskAlternate]).rawValue).isReserved)
+        precondition(CustomShortcut(keyCode: 53, modifiers: CGEventFlags([.maskControl, .maskAlternate]).rawValue).isReserved)
+        precondition(!CustomShortcut(keyCode: 1, modifiers: CGEventFlags([.maskControl, .maskAlternate]).rawValue).isReserved)
+        precondition(Output(rawValue: "全局唤起") == .global)
+        print("PASS: input changes, command removal, offline commands, global shortcuts and device identity")
     }
 }

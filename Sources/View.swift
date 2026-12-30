@@ -173,6 +173,9 @@ struct Home: View {
 
     private var actionOptions: [(Output, String)] {
         if m.engine == .external {
+            if m.preset == .custom {
+                return [(.global, "全局唤起"), (.insert, "先看再发"), (.send, "说完直发")]
+            }
             return [(.insert, "先看再发"), (.send, "说完直发")]
         }
         return [(.local, "仅草稿"), (.insert, "先看再发"), (.send, "说完直发")]
@@ -184,6 +187,11 @@ struct Home: View {
 
     private var gestureWhisper: String {
         if m.engine == .offline && (!m.hint.isEmpty || !m.ready || m.shortcutConflict) { return m.feedback }
+        if m.isGlobalTrigger {
+            return m.ready
+                ? "任意界面双击侧键直接触发 \(m.customShortcut.label) · ⌃⌥Esc 停止"
+                : "任意界面按 ⌃⌥空格 触发 \(m.customShortcut.label) · ⌃⌥Esc 停止"
+        }
         let key = m.ready ? "双击侧键" : "⌃⌥空格"
         if m.output == .local { return "\(key)听写 · 仅存入下方草稿" }
         if m.output == .send { return m.ready ? "双击开始 · 再双击结束并发送" : "⌃⌥空格 开始 · 再按结束并发送" }
@@ -219,11 +227,11 @@ struct Home: View {
             HStack(alignment: .center, spacing: 24) {
                 // Left: Tactile Hardware Hero
                 VStack(spacing: 0) {
-                    DeviceDial(level: m.level, active: m.running, writing: m.stage == .writing, badge: m.deviceBadge)
+                    DeviceDial(level: m.level, active: m.running, writing: m.stage == .writing || m.globalPulse, badge: m.deviceBadge)
 
                     HStack(spacing: 6) {
                         Circle()
-                            .fill(m.stage == .writing ? mint : m.running ? amber : Color(white: 0.42))
+                            .fill((m.stage == .writing || m.globalPulse) ? mint : m.running ? amber : Color(white: 0.42))
                             .frame(width: 6, height: 6)
                         Text(m.status).font(.system(size: 13.5, weight: .medium)).foregroundStyle(ink.opacity(0.9))
                     }
@@ -262,13 +270,29 @@ struct Home: View {
                             Spacer()
                             if m.engine == .external {
                                 if m.preset == .custom {
-                                    Button(m.recordingShortcut ? "请按下组合键…" : "快捷键 \(m.customShortcut.label)") {
-                                        if m.recordingShortcut { m.stopRecordingShortcut() } else { m.startRecordingShortcut() }
+                                    HStack(spacing: 8) {
+                                        Button {
+                                            m.applySkydivePreset()
+                                        } label: {
+                                            Text("Skydive")
+                                                .font(.system(size: 10.5, weight: .medium, design: .rounded))
+                                                .foregroundStyle(m.isSkydivePreset ? mint : secondaryInk)
+                                                .padding(.horizontal, 7)
+                                                .padding(.vertical, 2)
+                                                .background(m.isSkydivePreset ? mint.opacity(0.14) : pillTrack, in: Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(m.running)
+                                        .help("一键设为 ChatGPT Skydive 默认配置（全局唤起 ⌃空格）")
+
+                                        Button(m.recordingShortcut ? "请按下组合键…" : "快捷键 \(m.customShortcut.label)") {
+                                            if m.recordingShortcut { m.stopRecordingShortcut() } else { m.startRecordingShortcut() }
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 11.5, design: .rounded))
+                                        .foregroundStyle(amber)
+                                        .disabled(m.running)
                                     }
-                                    .buttonStyle(.plain)
-                                    .font(.system(size: 11.5, design: .rounded))
-                                    .foregroundStyle(amber)
-                                    .disabled(m.running)
                                 } else {
                                     Text(m.externalShortcutDisplay)
                                         .font(.system(size: 11, design: .rounded))
@@ -281,7 +305,8 @@ struct Home: View {
 
                     // Block 2: Delivery rhythm
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("发送").font(.system(size: 11.5, weight: .medium)).foregroundStyle(quietInk)
+                        Text(m.engine == .external && m.preset == .custom ? "方式" : "发送")
+                            .font(.system(size: 11.5, weight: .medium)).foregroundStyle(quietInk)
                         QuietSegmented(options: actionOptions, selection: $m.output, disabled: m.stage == .writing || m.delivering || m.finishing || m.pending)
                         Text(gestureWhisper)
                             .font(.system(size: 11.5))

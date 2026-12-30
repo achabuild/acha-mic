@@ -21,6 +21,7 @@ import SwiftUI
         didSet {
             UserDefaults.standard.set(engine.rawValue, forKey: "engine")
             if engine == .external && output == .local { output = .insert }
+            if engine == .offline && output == .global { output = .insert }
             hint = ""
             offlineError = false
             stopLearning()
@@ -33,7 +34,13 @@ import SwiftUI
         if let raw = UserDefaults.standard.string(forKey: "preset"), let val = VoicePreset(rawValue: raw) { return val }
         return CursorDelivery.isWeTypeInstalled() ? .weType : .systemDictation
     }() {
-        didSet { UserDefaults.standard.set(preset.rawValue, forKey: "preset"); hint = ""; checkedShortcut = false }
+        didSet {
+            UserDefaults.standard.set(preset.rawValue, forKey: "preset")
+            if preset != .custom && output == .global { output = .insert }
+            hint = ""
+            checkedShortcut = false
+            onStatus()
+        }
     }
 
     @Published var customShortcut: CustomShortcut = {
@@ -70,7 +77,10 @@ import SwiftUI
     @Published var receiver: Hardware.Receiver?
     @Published var listening = false
     @Published var shortcutConflict = false
+    @Published var globalPulse = false
     private var reconnect: Task<Void, Never>?
+    private var globalPulseTask: Task<Void, Never>?
+    private var globalDispatchTask: Task<Void, Never>?
     private var target: CursorDelivery.Target?
     private var origin: CursorDelivery.Window?
     private var pendingTarget: CursorDelivery.Target?
@@ -109,6 +119,8 @@ import SwiftUI
     var input: AVCaptureDevice? { inputs.first { $0.uniqueID == chosen } }
     var running: Bool { live || busy }
     var stage: Stage { session.stage }
+    var isGlobalTrigger: Bool { engine == .external && preset == .custom && output == .global }
+    var isSkydivePreset: Bool { isGlobalTrigger && customShortcut == .skydiveDefault }
 
     var deviceBadge: String {
         if engine == .external {
@@ -131,6 +143,10 @@ import SwiftUI
         if engine == .external && preset == .weType && !weTypeInstalled { return "未安装微信输入法，可选系统听写" }
         if receiver == nil { return "未检测到 USB 接收器" }
         if !matched { return engine == .offline ? "可用 ⌃⌥空格 开始听写" : "请先学习麦克风按键" }
+        if isGlobalTrigger {
+            if live { return "双击侧键直接唤起 \(customShortcut.label)" }
+            return isSkydivePreset ? "Skydive 预设 · 任意界面直接唤起" : "任意界面直接触发 \(customShortcut.label)"
+        }
         if engine == .external && (preset != .weType || !checkedShortcut) && !live {
             return "先试 \(externalShortcutDisplay) 能否唤起听写"
         }
@@ -146,6 +162,7 @@ import SwiftUI
         if finishing { return "正在收尾" }
         if busy { return "正在准备" }
         if live {
+            if globalPulse { return "已触发" }
             if stage == .writing { return "正在听写" }
             return listening ? "待命中" : "仅快捷键"
         }
@@ -156,6 +173,7 @@ import SwiftUI
 
     init() {
         if engine == .external && output == .local { output = .insert }
+        if (engine == .offline || preset != .custom) && output == .global { output = .insert }
         hid.suppressVolumeHUD = suppressVolume
         refresh()
         keys.action = { [weak self] id in
@@ -271,11 +289,29 @@ import SwiftUI
             if m.contains(.command) { cgFlags.insert(.maskCommand) }
             if m.contains(.function) { cgFlags.insert(.maskSecondaryFn) }
             guard !cgFlags.isEmpty else { return nil }
-            self.customShortcut = CustomShortcut(keyCode: event.keyCode, modifiers: cgFlags.rawValue)
+            let candidate = CustomShortcut(keyCode: event.keyCode, modifiers: cgFlags.rawValue)
+            guard !candidate.isReserved else {
+                self.hint = "与内置快捷键冲突，请换一个组合键"
+                self.chime("Basso")
+                return nil
+            }
+            self.customShortcut = candidate
             self.preset = .custom
+            self.hint = ""
             self.stopRecordingShortcut()
             return nil
         }
+    }
+
+    func applySkydivePreset() {
+        guard !running else { return }
+        stopRecordingShortcut()
+        engine = .external
+        preset = .custom
+        customShortcut = .skydiveDefault
+        output = .global
+        hint = "已预设 Skydive（⌃空格）"
+        onStatus()
     }
 
     func stopRecordingShortcut() {
@@ -428,6 +464,9 @@ import SwiftUI
         audio = nil
         flushSpeech = {}
         finishTask?.cancel()
+        globalPulseTask?.cancel()
+        globalDispatchTask?.cancel()
+        globalPulse = false
         clearPending()
         deliveryTask?.cancel()
         target = nil
@@ -454,6 +493,10 @@ import SwiftUI
 
     func toggle(fromHardware: Bool = false) {
         guard live, !delivering, !finishing else { return }
+        if isGlobalTrigger {
+            triggerGlobalAction(fromHardware: fromHardware)
+            return
+        }
         if pendingStartTask != nil {
             let pending = pendingTarget
             let elapsed = ProcessInfo.processInfo.systemUptime - pendingSince
@@ -505,6 +548,44 @@ import SwiftUI
         pendingStartTask?.cancel()
         pendingStartTask = nil
         pendingTarget = nil
+    }
+
+    private func triggerGlobalAction(fromHardware: Bool) {
+        let shortcut = customShortcut
+        globalDispatchTask?.cancel()
+        let fire = { [weak self] in
+            guard let self, self.live, self.isGlobalTrigger else { return }
+            do {
+                try CursorDelivery.triggerGlobalShortcut(shortcut)
+                self.chime("Tink")
+                self.hint = "已触发 \(shortcut.label)"
+                self.pulseGlobal()
+            } catch {
+                self.chime("Basso")
+                self.hint = error.localizedDescription
+            }
+        }
+        if fromHardware {
+            fire()
+        } else {
+            globalDispatchTask = Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                fire()
+            }
+        }
+    }
+
+    private func pulseGlobal() {
+        globalPulse = true
+        onStatus()
+        globalPulseTask?.cancel()
+        globalPulseTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(900))
+            guard !Task.isCancelled, let self else { return }
+            self.globalPulse = false
+            self.onStatus()
+        }
     }
 
     private func sendStandaloneReturn(to field: CursorDelivery.Target?, expected: InputState? = nil) {
@@ -604,6 +685,23 @@ import SwiftUI
         guard !delivering else { return }
         if pendingStartTask != nil { clearPending(); hint = "已取消启动"; return }
         reviewState = nil
+        if isGlobalTrigger && live {
+            globalDispatchTask?.cancel()
+            globalDispatchTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled, let self, self.live, self.isGlobalTrigger else { return }
+                do {
+                    try CursorDelivery.triggerDoubleEscape()
+                    self.chime("Bottle")
+                    self.hint = "已发送双击 Esc 停止"
+                    self.pulseGlobal()
+                } catch {
+                    self.chime("Basso")
+                    self.hint = error.localizedDescription
+                }
+            }
+            return
+        }
         if engine == .external && live {
             if stage == .writing && (preset == .weType ? CursorDelivery.isWeTypeVoiceOpen() : origin?.active == true) {
                 try? CursorDelivery.triggerExternalVoice(preset: preset, custom: customShortcut)
@@ -623,6 +721,10 @@ import SwiftUI
 
     func deliverOrSendReturn() {
         guard live, !delivering else { return }
+        if isGlobalTrigger {
+            hint = "全局唤起模式不自动发送回车"
+            return
+        }
         if engine == .offline && output == .local {
             hint = "仅草稿模式不会发送回车"
             return
@@ -668,7 +770,7 @@ import SwiftUI
                 hint = "没有识别到内容，可重新开始"
             } else if live {
                 switch output {
-                case .local:
+                case .local, .global:
                     chime("Pop")
                     hint = "已存入草稿箱"
                 case .insert:

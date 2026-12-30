@@ -36,6 +36,7 @@ Open the DMG, drag Acha Mic into Applications, then launch it from there. Quit t
 | --- | --- |
 | 先看再发 · Review | Double-click to start and again to finish. With an external voice tool, end your dictation with “确认发送” to remove those newly dictated words and press Return when Acha Mic can verify the text and caret. |
 | 说完直发 · Send | Double-click to start, then again to finish. Acha Mic presses Return if it can verify new text in the original field. |
+| 全局唤起 · Global | Available under 自定义 (Custom). Fires the configured global shortcut immediately from any screen with no text field or window lock—ideal for ChatGPT Skydive (`⌃Space` one-click preset) or other global voice overlays. Press `⌃⌥Esc` to send double-`Esc` to stop a running task. |
 | 仅草稿 · Draft only | On-device mode only. Edit or copy the transcript in Acha Mic. No external paste or Return. |
 
 **Return without dictation** works in review mode while idle. Focus a field with text and double-click twice, roughly half a second apart. The second double-click must arrive within 780 ms. Once dictation starts, the next double-click ends it. Use ⌃⌥Space to skip the initial delay.
