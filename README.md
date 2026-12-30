@@ -6,7 +6,7 @@ Turn your wireless mic into a dictation remote for Mac. Double-click the transmi
 
 [Download for Mac v0.3.0](https://github.com/achabuild/acha-mic/releases/download/v0.3.0/Acha-Mic-0.3.0-arm64.dmg) · [Release notes and checksums](https://github.com/achabuild/acha-mic/releases/tag/v0.3.0) · [Build from source](#build-from-source)
 
-https://github.com/user-attachments/assets/4ea52d6b-6fe4-4549-81ff-0e826c73e348
+https://github.com/user-attachments/assets/e637563e-c2d7-4754-88a3-3e7668b204e4
 
 ## Getting started
 
