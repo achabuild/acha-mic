@@ -1,0 +1,704 @@
+import Cocoa
+import AVFoundation
+import SwiftUI
+
+@MainActor final class Model: ObservableObject {
+    @Published var session = Session()
+    @Published var inputs: [AVCaptureDevice] = []
+    @Published var chosen = UserDefaults.standard.string(forKey: "chosen") ?? ""
+    @Published var live = false
+    @Published var busy = false
+    @Published var delivering = false
+    @Published var finishing = false
+
+    @Published var engine: Engine = {
+        if let raw = UserDefaults.standard.string(forKey: "engine"), let val = Engine(rawValue: raw) {
+            if val == .offline && !Recognition.isSupported { return .external }
+            return val
+        }
+        return .external
+    }() {
+        didSet {
+            UserDefaults.standard.set(engine.rawValue, forKey: "engine")
+            if engine == .external && output == .local { output = .insert }
+            hint = ""
+            offlineError = false
+            stopLearning()
+            stopRecordingShortcut()
+            onStatus()
+        }
+    }
+
+    @Published var preset: VoicePreset = {
+        if let raw = UserDefaults.standard.string(forKey: "preset"), let val = VoicePreset(rawValue: raw) { return val }
+        return CursorDelivery.isWeTypeInstalled() ? .weType : .systemDictation
+    }() {
+        didSet { UserDefaults.standard.set(preset.rawValue, forKey: "preset"); hint = ""; checkedShortcut = false }
+    }
+
+    @Published var customShortcut: CustomShortcut = {
+        if let data = UserDefaults.standard.data(forKey: "customShortcut"),
+           let saved = try? JSONDecoder().decode(CustomShortcut.self, from: data) {
+            return saved
+        }
+        return .defaultCustom
+    }() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(customShortcut), forKey: "customShortcut") }
+    }
+
+    @Published var recordingShortcut = false
+    @Published var output: Output = {
+        if let raw = UserDefaults.standard.string(forKey: "output"), let val = Output(rawValue: raw) { return val }
+        return .insert
+    }() {
+        didSet { UserDefaults.standard.set(output.rawValue, forKey: "output"); onStatus() }
+    }
+    @Published var chimes = UserDefaults.standard.object(forKey: "chimes") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(chimes, forKey: "chimes") }
+    }
+    @Published var suppressVolume = UserDefaults.standard.object(forKey: "suppressVolume") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(suppressVolume, forKey: "suppressVolume")
+            hid.suppressVolumeHUD = suppressVolume
+        }
+    }
+    @Published var hint = ""
+    @Published var offlineError = false
+    @Published var level = 0.0
+    @Published var learning = false
+    @Published var hidInfo = ""
+    @Published var receiver: Hardware.Receiver?
+    @Published var listening = false
+    @Published var shortcutConflict = false
+    private var reconnect: Task<Void, Never>?
+    private var target: CursorDelivery.Target?
+    private var origin: CursorDelivery.Window?
+    private var pendingTarget: CursorDelivery.Target?
+    private var reviewState: InputState?
+    private var pendingSince: TimeInterval = 0
+    private var panelSeen = false
+    private var deliveryTask: Task<Void, Never>?
+    private var checkedShortcut = UserDefaults.standard.bool(forKey: "verifiedWeType")
+    @Published var binding: ReceiverKey? = {
+        if UserDefaults.standard.bool(forKey: "bindingCleared") { return nil }
+        if let data = UserDefaults.standard.data(forKey: "binding"),
+           let saved = try? JSONDecoder().decode(ReceiverKey.self, from: data) {
+            return saved
+        }
+        return .larkMixDefault
+    }()
+    @Published var allowed = AXIsProcessTrusted()
+    @Published var weTypeInstalled = CursorDelivery.isWeTypeInstalled()
+
+    let offlineAvailable = Recognition.isSupported
+    let keys = KeyControls()
+    let hid = Hardware()
+    private var generation = UUID()
+    private var audio: Task<Void, Never>?
+    private var learningTimeout: Task<Void, Never>?
+    private var finishTask: Task<Void, Never>?
+    @Published private var pendingStartTask: Task<Void, Never>?
+    var pending: Bool { pendingStartTask != nil }
+    private var flushSpeech: () -> Void = {}
+    private var writingStartedAt = Date.distantPast
+    private var pendingKey: ReceiverKey?
+    private var shortcutMonitor: Any?
+    private var observers = [NSObjectProtocol]()
+    var onStatus: () -> Void = {}
+
+    var input: AVCaptureDevice? { inputs.first { $0.uniqueID == chosen } }
+    var running: Bool { live || busy }
+    var stage: Stage { session.stage }
+
+    var deviceBadge: String {
+        if engine == .external {
+            return receiver.map { String($0.displayName.prefix(12)).uppercased() } ?? "KEYBOARD"
+        }
+        guard let dev = input else { return "NO MIC" }
+        if dev.modelID.lowercased().hasSuffix(":3547:0007") { return "LARK MIX" }
+        return String(dev.localizedName.prefix(12)).uppercased()
+    }
+
+    var matched: Bool { binding.map { receiver?.matches($0) == true } ?? false }
+    var ready: Bool { live ? listening : matched }
+    var feedback: String {
+        if learning { return hidInfo }
+        if !hint.isEmpty { return hint }
+        if shortcutConflict { return "全局快捷键被占用，请检查冲突" }
+        if !hidInfo.isEmpty { return hidInfo }
+        if engine == .offline && input == nil { return "请连接麦克风" }
+        if engine == .offline && !ready { return "⌃⌥空格 开始或结束听写" }
+        if engine == .external && preset == .weType && !weTypeInstalled { return "未安装微信输入法，可选系统听写" }
+        if receiver == nil { return "未检测到 USB 接收器" }
+        if !matched { return engine == .offline ? "可用 ⌃⌥空格 开始听写" : "请先学习麦克风按键" }
+        if engine == .external && (preset != .weType || !checkedShortcut) && !live {
+            return "先试 \(externalShortcutDisplay) 能否唤起听写"
+        }
+        return live ? "双击侧键即可听写" : "双击侧键已绑定"
+    }
+
+    var externalShortcutDisplay: String {
+        preset == .custom ? customShortcut.label : preset.shortcutLabel
+    }
+
+    var status: String {
+        if delivering { return "正在输入" }
+        if finishing { return "正在收尾" }
+        if busy { return "正在准备" }
+        if live {
+            if stage == .writing { return "正在听写" }
+            return listening ? "待命中" : "仅快捷键"
+        }
+        if engine == .offline { return input == nil ? "等待连接" : (offlineError ? "需要设置" : "已就绪") }
+        if preset == .weType && !weTypeInstalled { return "请选择语音" }
+        return matched ? "已就绪" : (receiver == nil ? "仅快捷键" : "待绑定")
+    }
+
+    init() {
+        if engine == .external && output == .local { output = .insert }
+        hid.suppressVolumeHUD = suppressVolume
+        refresh()
+        keys.action = { [weak self] id in
+            guard let self, self.live else { return }
+            if id == 0 { self.toggle() }
+            if id == 1 { self.deliverOrSendReturn() }
+            if id == 2 { self.cancel() }
+        }
+        hid.action = { [weak self] key in self?.keyPressed(key) }
+        for name in [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification, NSApplication.didBecomeActiveNotification] {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self else { return }
+                    self.refresh()
+                    // USB audio and HID interfaces can become visible in either order.
+                    self.reconnect?.cancel()
+                    self.reconnect = Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(850))
+                        if !Task.isCancelled { self?.refresh() }
+                    }
+                }
+            })
+        }
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self else { break }
+                let now = AXIsProcessTrusted()
+                if now != self.allowed {
+                    self.allowed = now
+                    if !now && (self.engine == .external || self.output != .local) { self.stop() }
+                }
+                if self.live && self.engine == .external && self.preset == .weType && self.stage == .writing {
+                    let open = CursorDelivery.isWeTypeVoiceOpen()
+                    if open { self.panelSeen = true; self.verifyShortcut() }
+                    if !open && !self.delivering &&
+                        Date().timeIntervalSince(self.writingStartedAt) > 2.5 {
+                        self.session.stage = .waiting
+                        self.target = nil
+                        self.origin = nil
+                        self.hint = self.panelSeen ? "" : "请检查微信输入法的 Fn + 空格"
+                        self.onStatus()
+                    }
+                }
+            }
+        }
+    }
+
+    private func verifyShortcut() {
+        if !checkedShortcut {
+            checkedShortcut = true
+            UserDefaults.standard.set(true, forKey: "verifiedWeType")
+        }
+    }
+
+    private func chime(_ name: String) {
+        guard chimes, let sound = NSSound(named: NSSound.Name(name)) else { return }
+        sound.volume = 0.35
+        sound.play()
+    }
+
+    func refresh() {
+        allowed = AXIsProcessTrusted()
+        if !allowed && running && (engine == .external || output != .local) { stop() }
+        weTypeInstalled = CursorDelivery.isWeTypeInstalled()
+        let devices = AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external], mediaType: .audio, position: .unspecified).devices
+        let devicesChanged = devices.map(\.uniqueID) != inputs.map(\.uniqueID)
+        inputs = devices
+        if input == nil {
+            if running && engine == .offline { stop(); hint = "麦克风已断开，已暂停" }
+            chosen = devices.first { ReceiverKey.known($0.localizedName + " " + $0.manufacturer) }?.uniqueID ?? devices.first?.uniqueID ?? ""
+        }
+        refreshReceiver(force: devicesChanged)
+        onStatus()
+    }
+
+    func refreshReceiver(force: Bool = false) {
+        let candidates = Hardware.receivers(binding: binding)
+        let next = candidates.first { device in binding.map(device.matches) == true } ?? candidates.first
+        guard next != receiver || force else { return }
+        if learning { stopLearning() }
+        if next != receiver { clearPending() }
+        receiver = next
+        hidInfo = ""
+        if engine == .external && stage != .writing { hint = "" }
+        if engine == .offline && input != nil && hint == "请先连接麦克风" { hint = "" }
+        if live { listenToReceiver() }
+    }
+
+    private func listenToReceiver() {
+        hid.stop()
+        listening = false
+        guard matched, let binding else { return }
+        hid.suppressVolumeHUD = suppressVolume
+        if let error = hid.start(binding: binding) { hidInfo = error }
+        else { listening = true; hidInfo = "" }
+    }
+
+    func startRecordingShortcut() {
+        stopRecordingShortcut()
+        recordingShortcut = true
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            if event.keyCode == 53 { // Esc cancels recording
+                self.stopRecordingShortcut()
+                return nil
+            }
+            var cgFlags: CGEventFlags = []
+            let m = event.modifierFlags
+            if m.contains(.control) { cgFlags.insert(.maskControl) }
+            if m.contains(.option) { cgFlags.insert(.maskAlternate) }
+            if m.contains(.shift) { cgFlags.insert(.maskShift) }
+            if m.contains(.command) { cgFlags.insert(.maskCommand) }
+            if m.contains(.function) { cgFlags.insert(.maskSecondaryFn) }
+            guard !cgFlags.isEmpty else { return nil }
+            self.customShortcut = CustomShortcut(keyCode: event.keyCode, modifiers: cgFlags.rawValue)
+            self.preset = .custom
+            self.stopRecordingShortcut()
+            return nil
+        }
+    }
+
+    func stopRecordingShortcut() {
+        recordingShortcut = false
+        if let monitor = shortcutMonitor { NSEvent.removeMonitor(monitor) }
+        shortcutMonitor = nil
+    }
+
+    func learn() {
+        guard !running else { return }
+        stopLearning()
+        hid.suppressVolumeHUD = suppressVolume
+        hint = ""
+        if let error = hid.start() { hidInfo = error; return }
+        learning = true
+        hidInfo = "请按下无线麦按键（如双击侧键）"
+        learningTimeout = Task {
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled else { return }
+            stopLearning()
+            hidInfo = "未收到两次相同按键信号"
+        }
+    }
+
+    func stopLearning() {
+        learningTimeout?.cancel()
+        learning = false
+        pendingKey = nil
+        if !live { hid.stop() }
+    }
+
+    func forget() {
+        stopLearning()
+        binding = nil
+        UserDefaults.standard.removeObject(forKey: "binding")
+        UserDefaults.standard.set(true, forKey: "bindingCleared")
+        hidInfo = "已解除按键绑定"
+    }
+
+    func bindDefaultLarkMix() {
+        stopLearning()
+        binding = .larkMixDefault
+        UserDefaults.standard.removeObject(forKey: "bindingCleared")
+        UserDefaults.standard.set(try? JSONEncoder().encode(ReceiverKey.larkMixDefault), forKey: "binding")
+        hidInfo = "已恢复默认按键绑定（3547:0007）"
+    }
+
+    func keyPressed(_ key: ReceiverKey) {
+        if learning {
+            if key == pendingKey {
+                binding = key
+                UserDefaults.standard.removeObject(forKey: "bindingCleared")
+                UserDefaults.standard.set(try? JSONEncoder().encode(key), forKey: "binding")
+                stopLearning()
+                refreshReceiver(force: true)
+                hidInfo = "已记住按键信号"
+            } else {
+                pendingKey = key
+                hidInfo = "已收到一次，停顿一秒再按一次确认"
+            }
+        } else if live && key == binding {
+            toggle(fromHardware: true)
+        }
+    }
+
+    func start() {
+        guard !running, !delivering else { return }
+        stopLearning()
+        stopRecordingShortcut()
+        refresh()
+        hint = ""
+        hidInfo = ""
+        shortcutConflict = false
+
+        if engine == .external {
+            if preset == .weType && !weTypeInstalled {
+                hint = "未安装微信输入法，可选系统听写"
+                return
+            }
+            guard AXIsProcessTrusted() else {
+                hint = "请在辅助功能中开启 Acha Mic"
+                return
+            }
+            live = true
+            session.stage = .waiting
+            shortcutConflict = !keys.listen()
+            listenToReceiver()
+            onStatus()
+            return
+        }
+
+        guard offlineAvailable else {
+            hint = "本机离线引擎需要 macOS 26+，请使用外部语音模式"
+            return
+        }
+        offlineError = false
+        guard let device = input else { hint = "请先连接麦克风"; return }
+        session.heard = ""
+        UserDefaults.standard.set(chosen, forKey: "chosen")
+        busy = true
+        onStatus()
+        let token = UUID()
+        generation = token
+        audio = Task { [weak self] in
+            guard let self else { return }
+            let ok = await AVCaptureDevice.requestAccess(for: .audio)
+            guard generation == token else { return }
+            guard ok else { stop(); offlineError = true; hint = "请在隐私设置中允许麦克风访问"; return }
+            do {
+                try await Recognition.run(device: device, meter: { [weak self] level in
+                    DispatchQueue.main.async { [weak self] in
+                        if let self, self.generation == token { self.level = level }
+                    }
+                }, onFlush: { [weak self] flush in
+                    DispatchQueue.main.async { [weak self] in
+                        if let self, self.generation == token { self.flushSpeech = flush }
+                    }
+                }, ready: { [weak self] in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.generation == token else { return }
+                        self.busy = false
+                        self.live = true
+                        self.shortcutConflict = !self.keys.listen()
+                        self.listenToReceiver()
+                        self.onStatus()
+                    }
+                }, hear: { [weak self] text, final in
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.generation == token else { return }
+                        guard !self.delivering else { return }
+                        let action = self.session.accept(text, final: final)
+                        self.perform(action)
+                    }
+                })
+                await Task.yield()
+                guard generation == token else { return }
+                stop()
+            } catch {
+                guard generation == token else { return }
+                stop()
+                offlineError = true
+                hint = error.localizedDescription
+            }
+        }
+    }
+
+    func stop() {
+        generation = UUID()
+        audio?.cancel()
+        audio = nil
+        flushSpeech = {}
+        finishTask?.cancel()
+        clearPending()
+        deliveryTask?.cancel()
+        target = nil
+        origin = nil
+        reviewState = nil
+        listening = false
+        shortcutConflict = false
+        hint = ""
+        hidInfo = ""
+        finishing = false
+        keys.stop()
+        stopLearning()
+        hid.stop()
+        if engine == .external {
+            session.stage = .waiting
+        } else if stage == .writing {
+            _ = session.toggle()
+        }
+        live = false
+        busy = false
+        level = 0
+        onStatus()
+    }
+
+    func toggle(fromHardware: Bool = false) {
+        guard live, !delivering, !finishing else { return }
+        if pendingStartTask != nil {
+            let pending = pendingTarget
+            let elapsed = ProcessInfo.processInfo.systemUptime - pendingSince
+            clearPending()
+            if fromHardware {
+                guard elapsed <= 0.78, output == .insert else { return }
+                sendStandaloneReturn(to: pending)
+            } else {
+                beginDictation()
+            }
+            return
+        }
+        if stage != .writing {
+            if fromHardware && output == .insert {
+                guard let window = CursorDelivery.Window.current() else {
+                    hint = "请先切到目标窗口"
+                    return
+                }
+                pendingSince = ProcessInfo.processInfo.systemUptime
+                pendingTarget = CursorDelivery.Target.capture(in: window)
+                pendingStartTask = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(780))
+                    guard !Task.isCancelled, let self, self.live else { return }
+                    self.clearPending()
+                    guard window.active else { self.hint = "窗口已切换，未启动听写"; return }
+                    self.beginDictation()
+                }
+            } else { beginDictation() }
+            return
+        }
+        if engine == .external { endExternalDictation(); return }
+        finishing = true
+        onStatus()
+        flushSpeech()
+        finishTask = Task {
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled else { return }
+                if session.partial.isEmpty && Date().timeIntervalSince(session.lastEdit) > 0.25 { break }
+            }
+            finishing = false
+            onStatus()
+            guard stage == .writing else { return }
+            perform(session.toggle())
+        }
+    }
+
+    private func clearPending() {
+        pendingStartTask?.cancel()
+        pendingStartTask = nil
+        pendingTarget = nil
+    }
+
+    private func sendStandaloneReturn(to field: CursorDelivery.Target?, expected: InputState? = nil) {
+        do {
+            guard let field, let value = expected ?? field.initial else { throw Failure("请先聚焦有内容的输入框") }
+            try field.pressReturn(matching: value)
+            reviewState = nil
+            chime("Glass")
+            hint = "已发送回车"
+        } catch {
+            chime("Basso")
+            hint = error.localizedDescription
+        }
+    }
+
+    @discardableResult private func captureInput() -> Bool {
+        reviewState = nil
+        origin = CursorDelivery.Window.current()
+        target = nil
+        guard let origin, CursorDelivery.ensureInputFocused(), origin.active else { return false }
+        target = CursorDelivery.Target.capture(in: origin)
+        return true
+    }
+
+    private func beginDictation() {
+        if engine == .offline { perform(session.toggle()); return }
+        do {
+            guard captureInput(), let origin, origin.active, target != nil ||
+                    NSRunningApplication(processIdentifier: origin.pid)?.bundleIdentifier == "com.tencent.xinWeChat"
+            else { throw Failure("请先点入目标输入框") }
+            panelSeen = preset == .weType && CursorDelivery.isWeTypeVoiceOpen()
+            if !panelSeen { try CursorDelivery.triggerExternalVoice(preset: preset, custom: customShortcut) }
+            writingStartedAt = Date()
+            session.stage = .writing
+            chime("Tink")
+            hint = "说完再双击结束"
+            onStatus()
+        } catch {
+            target = nil
+            origin = nil
+            chime("Basso")
+            hint = error.localizedDescription
+        }
+    }
+
+    private func endExternalDictation() {
+        let isWeType = preset == .weType
+        let shouldSend = output == .send
+        let field = target
+        let window = origin
+        target = nil
+        origin = nil
+        session.stage = .waiting
+        delivering = true
+        onStatus()
+        deliveryTask = Task {
+            defer { delivering = false; onStatus() }
+            do {
+                try Task.checkCancellation()
+                if isWeType && !CursorDelivery.isWeTypeVoiceOpen() && !panelSeen {
+                    try await Task.sleep(for: .milliseconds(250))
+                }
+                if isWeType {
+                    let open = CursorDelivery.isWeTypeVoiceOpen()
+                    guard open || panelSeen else { throw Failure("请检查微信输入法的 Fn + 空格") }
+                    verifyShortcut()
+                    if open {
+                        try CursorDelivery.triggerExternalVoice(preset: preset, custom: customShortcut)
+                        for _ in 0..<15 {
+                            try await Task.sleep(for: .milliseconds(70))
+                            if !CursorDelivery.isWeTypeVoiceOpen() { break }
+                        }
+                        guard !CursorDelivery.isWeTypeVoiceOpen() else { throw Failure("请先结束微信听写") }
+                    }
+                } else {
+                    guard window?.active == true else { throw Failure("已切换窗口，请手动结束听写") }
+                    try CursorDelivery.triggerExternalVoice(preset: preset, custom: customShortcut)
+                }
+                chime("Pop")
+                try await Task.sleep(for: .milliseconds(isWeType ? 260 : 480))
+                guard let field, field.focused else { throw Failure("无法确认输入框，未发送") }
+                if try await field.finish(send: shouldSend) {
+                    chime("Glass")
+                    hint = "已发送回车"
+                } else {
+                    hint = "已填入，请检查文字"
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                hint = error.localizedDescription
+            }
+        }
+    }
+
+    func cancel() {
+        guard !delivering else { return }
+        if pendingStartTask != nil { clearPending(); hint = "已取消启动"; return }
+        reviewState = nil
+        if engine == .external && live {
+            if stage == .writing && (preset == .weType ? CursorDelivery.isWeTypeVoiceOpen() : origin?.active == true) {
+                try? CursorDelivery.triggerExternalVoice(preset: preset, custom: customShortcut)
+            }
+            session.stage = .waiting
+            origin = nil
+            target = nil
+            chime("Bottle")
+            hint = "已取消听写"
+            onStatus()
+            return
+        }
+        finishTask?.cancel()
+        finishing = false
+        perform(session.cancel())
+    }
+
+    func deliverOrSendReturn() {
+        guard live, !delivering else { return }
+        if engine == .offline && output == .local {
+            hint = "仅草稿模式不会发送回车"
+            return
+        }
+        clearPending()
+        guard stage != .writing, !finishing, let window = CursorDelivery.Window.current() else { return }
+        sendStandaloneReturn(to: CursorDelivery.Target.capture(in: window))
+    }
+
+    func deliverCurrentDraft(send: Bool) {
+        guard live, !delivering, !session.text.isEmpty else { return }
+        guard let field = target else { hint = "未确认输入框，已保留草稿"; return }
+        let text = session.text
+        delivering = true
+        onStatus()
+        deliveryTask = Task {
+            defer { delivering = false; onStatus() }
+            do {
+                try Task.checkCancellation()
+                let after = try await CursorDelivery.deliver(text, to: field, send: send)
+                reviewState = send ? nil : after
+                chime("Pop")
+                hint = send ? "已填入并发送" : "已填入当前光标"
+            } catch {
+                chime("Basso")
+                hint = error.localizedDescription
+            }
+        }
+    }
+
+    func perform(_ action: Intent) {
+        guard action != .none, !delivering else { return }
+        defer { onStatus() }
+        switch action {
+        case .started:
+            clearPending()
+            if output != .local { captureInput() }
+            else { target = nil; reviewState = nil; origin = nil }
+            hint = ""
+            if live { chime("Tink") }
+        case .stopped:
+            if session.text.isEmpty {
+                hint = "没有识别到内容，可重新开始"
+            } else if live {
+                switch output {
+                case .local:
+                    chime("Pop")
+                    hint = "已存入草稿箱"
+                case .insert:
+                    deliverCurrentDraft(send: false)
+                case .send:
+                    deliverCurrentDraft(send: true)
+                }
+            }
+        case .cancelled:
+            if live { chime("Bottle") }
+            hint = "已清空草稿"
+        case .deliver:
+            guard live else { return }
+            guard output == .insert, stage == .review, let reviewState else { return }
+            sendStandaloneReturn(to: target, expected: reviewState)
+        case .none: break
+        }
+    }
+
+    func copy() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(session.text, forType: .string)
+        hint = "草稿已复制"
+    }
+
+    func restore() {
+        session.text = session.undo
+        session.undo = ""
+        session.stage = .review
+        hint = "已恢复上一条草稿"
+        onStatus()
+    }
+}

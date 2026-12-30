@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
+<key>CFBundleIdentifier</key><string>com.achabuild.achamic</string>
+<key>CFBundleName</key><string>Acha Mic</string>
+<key>CFBundleDisplayName</key><string>Acha Mic</string>
+<key>CFBundleExecutable</key><string>AchaMic</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.2.1</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>Mic.icns</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>NSMicrophoneUsageDescription</key><string>开启麦控后，使用选定麦克风在本机进行离线语音听写。停止后不再收音。</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>使用 macOS 本机离线中文语音模型生成听写文字。</string>
+</dict></plist>
