@@ -6,7 +6,7 @@ Turn your wireless mic into a dictation remote for Mac. Double-click the transmi
 
 [Download for Mac v0.2.1](https://github.com/achabuild/acha-mic/releases/download/v0.2.1/Acha-Mic-0.2.1-arm64.dmg) · [Release notes and checksums](https://github.com/achabuild/acha-mic/releases/tag/v0.2.1) · [Build from source](#build-from-source)
 
-<img src="docs/preview-external.png" alt="Acha Mic with WeType and review mode selected" width="590" />
+https://github.com/user-attachments/assets/4ea52d6b-6fe4-4549-81ff-0e826c73e348
 
 ## Getting started
 
@@ -29,6 +29,8 @@ Open the DMG, drag Acha Mic into Applications, then launch it from there. Quit t
 </details>
 
 ## Controls
+
+<img src="docs/preview-external.png" alt="Acha Mic with WeType and review mode selected" width="590" />
 
 | Mode | Behavior |
 | --- | --- |

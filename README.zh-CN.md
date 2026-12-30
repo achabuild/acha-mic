@@ -6,7 +6,7 @@
 
 [下载 Mac 版 v0.2.1](https://github.com/achabuild/acha-mic/releases/download/v0.2.1/Acha-Mic-0.2.1-arm64.dmg) · [版本说明与校验值](https://github.com/achabuild/acha-mic/releases/tag/v0.2.1) · [源码安装](#源码安装)
 
-<img src="docs/preview-external.png" alt="Acha Mic 选中微信输入法和先看再发" width="590" />
+https://github.com/user-attachments/assets/4ea52d6b-6fe4-4549-81ff-0e826c73e348
 
 ## 安装
 
@@ -31,6 +31,8 @@
 </details>
 
 ## 选择发送方式
+
+<img src="docs/preview-external.png" alt="Acha Mic 选中微信输入法和先看再发" width="590" />
 
 | 模式 | 操作 |
 | --- | --- |
